@@ -1,0 +1,37 @@
+CC ?= cc
+CFLAGS ?= -O2 -g
+override CFLAGS += -std=gnu11 -Wall -Wextra
+
+SRC := $(wildcard compiler/src/*.c)
+OBJ := $(SRC:compiler/src/%.c=build/%.o) build/runtime.o
+
+build/yasin: $(OBJ)
+	$(CC) $(CFLAGS) -o $@ $(OBJ)
+
+build/%.o: compiler/src/%.c compiler/src/yasin.h build/flags
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+# بيئة التشغيل نص داخل المترجم، فلا يحتاج إلى ملفات بجانبه.
+build/runtime.c: runtime/yasin_runtime.c | build
+	{ echo 'const char runtime_source[] =' && sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< && echo ';'; } > $@
+
+build/runtime.o: build/runtime.c build/flags
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+build:
+	mkdir -p $@
+
+test: build/yasin
+	tests/run.sh
+
+clean:
+	rm -rf build
+
+# يتغير هذا الملف إذا تغيرت الخيارات، فيُعاد البناء.
+build/flags: FORCE | build
+	@echo '$(CC) $(CFLAGS)' | cmp -s - $@ || echo '$(CC) $(CFLAGS)' > $@
+
+FORCE:
+
+.DELETE_ON_ERROR:
+.PHONY: test clean FORCE

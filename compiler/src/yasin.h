@@ -1,0 +1,131 @@
+/* مترجم ياسين: التعريفات المشتركة بين وحداته. */
+#ifndef YASIN_H
+#define YASIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+/* ---- الحروف والحركات ---- */
+
+enum {
+    FATHATAN = 1, DAMMATAN = 2, KASRATAN = 4,
+    FATHA = 8, DAMMA = 16, KASRA = 32,
+    SHADDA = 64, SUKUN = 128, DAGGER = 256,
+    TANWIN = FATHATAN | DAMMATAN | KASRATAN,
+    VOWELS = TANWIN | FATHA | DAMMA | KASRA | SUKUN
+};
+
+enum { MAX_WORD = 64 };
+
+/* الحرف ومعه حركاته مجموعةً، فلا أثر لترتيب كتابتها. */
+typedef struct {
+    uint32_t cp;
+    uint16_t marks;
+} Letter;
+
+/* ---- الملف والرسائل ---- */
+
+typedef struct {
+    const char *path;
+    char *text;
+    size_t len;
+} Source;
+
+typedef struct {
+    size_t start, end; /* موضع الكلمة في الملف بالبايت */
+    int line;
+} Span;
+
+/* أصناف الخطأ في القسم ٧ من وثيقة التصميم. */
+typedef enum { QABIH, MULBIS, MUHAL } ErrorKind;
+
+extern Source source;
+
+_Noreturn void fail(Span at, ErrorKind kind, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+void warn(Span at, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+_Noreturn void fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void *allocate(size_t size);
+
+/* يقرأ محرفًا واحدًا، ويعيد طوله بالبايت أو صفرًا إن فسد الترميز. */
+int decode_utf8(const char *s, size_t len, uint32_t *cp);
+int encode_utf8(uint32_t cp, char out[4]);
+
+/* ---- المحلل اللفظي ---- */
+
+typedef enum { T_WORD, T_STRING, T_NUMBER, T_PERIOD, T_COMMA, T_COLON, T_END } TokenKind;
+
+typedef struct {
+    TokenKind kind;
+    Span span;
+    Letter *letters; /* للكلمة */
+    int count;
+    int64_t number;      /* للعدد المكتوب بالأرقام */
+    const char *string;  /* للنص، بلا علامتيه */
+    size_t string_len;
+} Token;
+
+Token *lex(void);
+
+/* ---- الكلمات ---- */
+
+typedef enum { RAF, NASB, JARR } Case;
+typedef enum { INDEFINITE, DEFINITE, ANNEXED, PROPER } State;
+
+bool marks_agree(uint16_t a, uint16_t b);
+/* أتطابق الكلمة، بعد حذف skip من أولها، هذه الصورة؟ لا تُفحص حركة الآخر. */
+bool word_is(const Token *t, int skip, const char *form);
+bool has_prefix(const Token *t, uint32_t cp);
+/* يفحص حركة الآخر بموقع الكلمة. alif: حُذفت من آخرها ألف التنوين. */
+void check_ending(const Token *t, Case wanted, State state, bool alif);
+void check_jussive(const Token *t);
+/* نص الكلمة كما كتبها المبرمج. */
+#define WORD(t) (int)((t)->span.end - (t)->span.start), source.text + (t)->span.start
+
+/* يقرأ عددًا مكتوبًا بالكلمات من at، ويعيد عدد الكلمات المقروءة أو صفرًا. */
+int read_number_words(const Token *at, Case wanted, int64_t *value);
+
+/* ---- شجرة الإسناد ---- */
+
+typedef enum { TYPE_NUMBER, TYPE_TEXT } Type;
+
+typedef struct Symbol {
+    Letter *letters; /* بلا أل ولا إعراب */
+    int count;
+    bool definite, feminine;
+    Type type;
+    int id;
+    struct Symbol *next;
+} Symbol;
+
+typedef enum { E_NUMBER, E_TEXT, E_NAME, E_MULTIPLY, E_ADD, E_SUBTRACT } ExprKind;
+
+typedef struct Expr {
+    ExprKind kind;
+    Type type;
+    Span span;
+    int64_t number;
+    const char *text;
+    size_t text_len;
+    Symbol *name;
+    struct Expr *left, *right;
+} Expr;
+
+typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE } StmtKind;
+
+typedef struct Stmt {
+    StmtKind kind;
+    Span span;
+    Symbol *name;
+    Expr *value;
+    bool ends_sentence;
+    struct Stmt *next;
+} Stmt;
+
+Stmt *parse(const Token *tokens);
+void print_tree(FILE *out, const Stmt *program);
+void generate_c(FILE *out, const Stmt *program);
+
+#endif
