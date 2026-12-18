@@ -177,5 +177,7 @@ typedef struct {
 Program *parse(Token *tokens);
 void print_tree(FILE *out, const Program *program);
 void generate_c(FILE *out, const Program *program);
+/* يشغّل البرنامج مباشرة بلا مترجم C، ويعيد رمز الخروج. */
+int evaluate(FILE *out, const Program *program);
 
 #endif

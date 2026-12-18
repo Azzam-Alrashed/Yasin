@@ -1,0 +1,167 @@
+/* تشغيل شجرة الإسناد مباشرة بلا مترجم C، لما لا مترجم C فيه كالآيباد.
+ * يكتب ما يكتبه البرنامج المولَّد من codegen.c حرفًا بحرف. */
+#include "yasin.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    int64_t number;
+    const char *text;
+    size_t len;
+} Value;
+
+static Value *values; /* قيمة كل اسم، برقمه */
+static int capacity;
+static int depth;
+
+enum { MAX_DEPTH = 10000 };
+
+static Value *slot(const Symbol *s) {
+    if (s->id >= capacity) {
+        int old = capacity;
+        while (capacity <= s->id) capacity = capacity ? capacity * 2 : 64;
+        values = realloc(values, sizeof *values * (size_t)capacity);
+        if (!values) fatal("نفدت الذاكرة");
+        memset(values + old, 0, sizeof *values * (size_t)(capacity - old));
+    }
+    return &values[s->id];
+}
+
+static void put_number(FILE *out, int64_t value) {
+    char digits[20];
+    int count = 0;
+    int64_t rest = value < 0 ? value : -value;
+    do {
+        digits[count++] = (char)-(rest % 10);
+        rest /= 10;
+    } while (rest);
+    if (value < 0) fputc('-', out);
+    while (count) {
+        fputc(0xD9, out);
+        fputc(0xA0 + digits[--count], out);
+    }
+}
+
+static FILE *output;
+
+static _Noreturn void stop(int line, const char *message) {
+    fflush(output);
+    fputs("\nخطأ تشغيل في السطر ", stderr);
+    put_number(stderr, line);
+    fprintf(stderr, ": %s\n", message);
+    exit(1);
+}
+
+static int64_t arithmetic(ExprKind kind, int64_t a, int64_t b, int line) {
+    int64_t r;
+    switch (kind) {
+    case E_ADD: if (__builtin_add_overflow(a, b, &r)) stop(line, "ناتج الجمع أكبر من سعة العدد"); return r;
+    case E_SUBTRACT: if (__builtin_sub_overflow(a, b, &r)) stop(line, "ناتج الطرح خارج سعة العدد"); return r;
+    case E_MULTIPLY: if (__builtin_mul_overflow(a, b, &r)) stop(line, "ناتج الضرب خارج سعة العدد"); return r;
+    default: /* E_REMAINDER: الباقي لا يكون سالبًا */
+        if (b == 0) stop(line, "قسمة على صفر");
+        if (b == -1) return 0;
+        r = a % b;
+        return r < 0 ? (b < 0 ? r - b : r + b) : r;
+    }
+}
+
+static Value eval(const Expr *e);
+
+/* يستدعي تعريفًا: يضع المعطيات في أسمائها، ثم يعيد ما كان فيها بعده. */
+static Value call(const Definition *d, const Expr *a, const Expr *b) {
+    Value given[2] = {0}, saved[2];
+    if (a) given[0] = eval(a);
+    if (b) given[1] = eval(b);
+    if (++depth > MAX_DEPTH) {
+        fflush(output);
+        fputs("\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل تعريفًا يستدعي نفسه بلا نهاية\n", stderr);
+        exit(1);
+    }
+    for (int i = 0; i < d->param_count; i++) {
+        saved[i] = *slot(d->params[i]);
+        *slot(d->params[i]) = given[i];
+    }
+    Value result = {0};
+    for (const Branch *br = d->branches; br; br = br->next) {
+        if (d->kind == D_ADJECTIVE) { result.number = eval(br->condition).number; break; }
+        if (!br->condition || eval(br->condition).number) { result = eval(br->value); break; }
+    }
+    for (int i = 0; i < d->param_count; i++) *slot(d->params[i]) = saved[i];
+    depth--;
+    return result;
+}
+
+static Value eval(const Expr *e) {
+    Value v = {0};
+    switch (e->kind) {
+    case E_NUMBER: v.number = e->number; break;
+    case E_TEXT: v.text = e->text; v.len = e->text_len; break;
+    case E_NAME: v = *slot(e->name); break;
+    case E_MULTIPLY: case E_ADD: case E_SUBTRACT: case E_REMAINDER: {
+        int64_t a = eval(e->left).number;
+        v.number = arithmetic(e->kind, a, eval(e->right).number, e->span.line);
+        break;
+    }
+    case E_NEGATE: v.number = arithmetic(E_SUBTRACT, 0, eval(e->left).number, e->span.line); break;
+    case E_CALL: case E_IS: v = call(e->definition, e->left, e->right); break;
+    case E_IS_NOT: v.number = !call(e->definition, e->left, NULL).number; break;
+    case E_EQUAL: case E_NOT_EQUAL: {
+        Value a = eval(e->left), b = eval(e->right);
+        bool same = type_of(e->left->type) == TYPE_TEXT
+            ? a.len == b.len && memcmp(a.text, b.text, a.len) == 0
+            : a.number == b.number;
+        v.number = e->kind == E_EQUAL ? same : !same;
+        break;
+    }
+    default: {
+        int64_t a = eval(e->left).number, b = eval(e->right).number;
+        switch (e->kind) {
+        case E_GREATER: v.number = a > b; break;
+        case E_LESS: v.number = a < b; break;
+        case E_AT_LEAST: v.number = a >= b; break;
+        default: v.number = a <= b; break; /* E_AT_MOST */
+        }
+    }
+    }
+    return v;
+}
+
+/* ما يُكتب في جملة واحدة يأتي في سطر واحد. */
+static void run_block(const Stmt *s) {
+    bool wrote = false;
+    for (; s; s = s->next) {
+        switch (s->kind) {
+        case S_WRITE: {
+            Value v = eval(s->value);
+            if (type_of(s->value->type) == TYPE_TEXT) fwrite(v.text, 1, v.len, output);
+            else put_number(output, v.number);
+            wrote = true;
+            break;
+        }
+        case S_LET: *slot(s->name) = eval(s->value); break;
+        case S_INCREASE: case S_DECREASE: {
+            Value *n = slot(s->name);
+            n->number = arithmetic(s->kind == S_INCREASE ? E_ADD : E_SUBTRACT, n->number, eval(s->value).number, s->span.line);
+            break;
+        }
+        case S_IF:
+            for (const Branch *b = s->branches; b; b = b->next)
+                if (!b->condition || eval(b->condition).number) { run_block(b->body); break; }
+            break;
+        }
+        if (s->ends_sentence) {
+            if (wrote) fputc('\n', output);
+            wrote = false;
+        }
+    }
+}
+
+int evaluate(FILE *out, const Program *program) {
+    output = out;
+    run_block(program->commands);
+    if (fflush(out) == 0 && !ferror(out)) return 0;
+    fputs("خطأ تشغيل: تعذّرت الكتابة\n", stderr);
+    return 1;
+}

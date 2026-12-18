@@ -15,6 +15,7 @@ extern char **environ;
 static const char usage[] =
     "الاستعمال:\n"
     "  yasin run   ملف.يس           ترجمة وتشغيل\n"
+    "  yasin eval  ملف.يس           تشغيل مباشر بلا مترجم C\n"
     "  yasin build ملف.يس [-o ناتج] ترجمة إلى ملف تنفيذي\n"
     "  yasin emit-c ملف.يس          عرض كود C المولَّد\n"
     "  yasin tree  ملف.يس           عرض شجرة الإسناد\n";
@@ -146,7 +147,8 @@ int main(int argc, char **argv) {
     const char *command = argv[1];
     bool is_build = !strcmp(command, "build"), is_run = !strcmp(command, "run");
     bool is_c = !strcmp(command, "emit-c"), is_tree = !strcmp(command, "tree");
-    if (!is_build && !is_run && !is_c && !is_tree) { fputs(usage, stderr); return 2; }
+    bool is_eval = !strcmp(command, "eval");
+    if (!is_build && !is_run && !is_c && !is_tree && !is_eval) { fputs(usage, stderr); return 2; }
 
     read_source(argv[2]);
     const Program *program = parse(lex());
@@ -155,6 +157,7 @@ int main(int argc, char **argv) {
         else print_tree(stdout, program);
         return fflush(stdout) || ferror(stdout);
     }
+    if (is_eval) return evaluate(stdout, program);
     const char *output = is_run ? NULL : with_output ? argv[4] : default_output(argv[2]);
     struct stat a, b;
     if (output && stat(output, &a) == 0 && stat(argv[2], &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino)

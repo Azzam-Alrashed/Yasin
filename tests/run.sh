@@ -6,6 +6,7 @@
 # كل برنامج مقبول يُفحص أيضًا بلا تشكيل، ويجب أن تبقى شجرته وناتجه كما هما.
 cd "$(dirname "$0")/.." || exit 1
 yasin=${YASIN:-build/yasin}
+mode=${YASIN_MODE:-run} # أو eval: التشغيل المباشر
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 passed=0 failed=0
@@ -18,7 +19,7 @@ strip() { perl -CSD -Mutf8 -pe 's/(«[^»]*»)|[\x{064B}-\x{0652}]/$1 \/\/ ""/ge
 
 accept() { # الملف، الناتج المنتظر
     local out plain
-    if ! "$yasin" run "$1" >"$tmp/out" 2>"$tmp/err"; then flunk "$1" "$(cat "$tmp/err")"; return; fi
+    if ! "$yasin" "$mode" "$1" >"$tmp/out" 2>"$tmp/err"; then flunk "$1" "$(cat "$tmp/err")"; return; fi
     if ! out=$(diff "$2" "$tmp/out"); then flunk "$1: ناتج مختلف" "$out"; return; fi
     strip "$1" > "$tmp/plain.يس"
     plain=$("$yasin" tree "$tmp/plain.يس" 2>&1)
@@ -47,7 +48,7 @@ messages tests/warn 0
 # أخطاء التشغيل
 while IFS= read -r line || [ -n "$line" ]; do
     printf '%s\n' "${line%% ⇐ *}" > "$tmp/case.يس"
-    out=$("$yasin" run "$tmp/case.يس" 2>&1); code=$?
+    out=$("$yasin" "$mode" "$tmp/case.يس" 2>&1); code=$?
     if [ $code != 1 ] || [[ $out != *"${line##* ⇐ }"* ]]; then flunk "$line" "$out"; else pass; fi
 done < tests/runtime.txt
 

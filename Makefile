@@ -23,6 +23,7 @@ build:
 
 test: build/yasin
 	tests/run.sh
+	YASIN_MODE=eval tests/run.sh
 
 clean:
 	rm -rf build
