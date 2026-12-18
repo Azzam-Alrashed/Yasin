@@ -5,8 +5,25 @@
 
 extern const char runtime_source[];
 
+static const char *c_type(TypeVar *t) { return type_of(t) == TYPE_TEXT ? "ys_text" : "int64_t"; }
+
+static void emit_expr(FILE *out, const Expr *e);
+
+static void emit_call(FILE *out, const char *name, const Expr *a, const Expr *b, int line) {
+    fprintf(out, "%s(", name);
+    emit_expr(out, a);
+    if (b) { fputs(", ", out); emit_expr(out, b); }
+    if (line) fprintf(out, ", %d", line);
+    fputc(')', out);
+}
+
 static void emit_expr(FILE *out, const Expr *e) {
-    static const char *const calls[] = {[E_MULTIPLY] = "ys_multiply", [E_ADD] = "ys_add", [E_SUBTRACT] = "ys_subtract"};
+    static const char *const calls[] = {
+        [E_MULTIPLY] = "ys_multiply", [E_ADD] = "ys_add", [E_SUBTRACT] = "ys_subtract", [E_REMAINDER] = "ys_remainder",
+    };
+    static const char *const compare[] = {
+        [E_GREATER] = ">", [E_LESS] = "<", [E_AT_LEAST] = ">=", [E_AT_MOST] = "<=", [E_EQUAL] = "==", [E_NOT_EQUAL] = "!=",
+    };
     switch (e->kind) {
     case E_NUMBER: fprintf(out, "INT64_C(%lld)", (long long)e->number); break;
     case E_TEXT:
@@ -19,44 +36,128 @@ static void emit_expr(FILE *out, const Expr *e) {
         fprintf(out, "\", %zu})", e->text_len);
         break;
     case E_NAME: fprintf(out, "n%d", e->name->id); break;
-    default:
-        fprintf(out, "%s(", calls[e->kind]);
+    case E_MULTIPLY: case E_ADD: case E_SUBTRACT: case E_REMAINDER:
+        emit_call(out, calls[e->kind], e->left, e->right, e->span.line);
+        break;
+    case E_NEGATE:
+        fputs("ys_subtract(0, ", out);
         emit_expr(out, e->left);
-        fputs(", ", out);
-        emit_expr(out, e->right);
         fprintf(out, ", %d)", e->span.line);
+        break;
+    case E_CALL: case E_IS: {
+        char name[16];
+        snprintf(name, sizeof name, "d%d", e->definition->id);
+        emit_call(out, name, e->left, e->right, 0);
+        break;
+    }
+    case E_IS_NOT:
+        fprintf(out, "!d%d(", e->definition->id);
+        emit_expr(out, e->left);
+        fputc(')', out);
+        break;
+    case E_EQUAL: case E_NOT_EQUAL:
+        if (type_of(e->left->type) == TYPE_TEXT) {
+            fputs(e->kind == E_EQUAL ? "" : "!", out);
+            emit_call(out, "ys_same_text", e->left, e->right, 0);
+            break;
+        }
+        /* fallthrough */
+    default:
+        fputc('(', out);
+        emit_expr(out, e->left);
+        fprintf(out, " %s ", compare[e->kind]);
+        emit_expr(out, e->right);
+        fputc(')', out);
     }
 }
 
-void generate_c(FILE *out, const Stmt *program) {
-    fputs(runtime_source, out);
-    fputs("\nint main(void) {\n", out);
+static void emit_block(FILE *out, const Stmt *s, int depth);
+
+static void indent(FILE *out, int depth) {
+    for (int i = 0; i < depth; i++) fputs("    ", out);
+}
+
+/* ما يُكتب في جملة واحدة يأتي في سطر واحد، فلكل فرع سطره. */
+static void emit_block(FILE *out, const Stmt *s, int depth) {
     bool wrote = false;
-    for (const Stmt *s = program; s; s = s->next) {
-        fputs("    ", out);
+    for (; s; s = s->next) {
+        indent(out, depth);
         switch (s->kind) {
         case S_WRITE:
-            fputs(s->value->type == TYPE_TEXT ? "ys_write_text(" : "ys_write_number(", out);
+            fputs(type_of(s->value->type) == TYPE_TEXT ? "ys_write_text(" : "ys_write_number(", out);
             emit_expr(out, s->value);
             fputs(");\n", out);
             wrote = true;
             break;
         case S_LET:
-            fprintf(out, "%s n%d = ", s->value->type == TYPE_TEXT ? "ys_text" : "int64_t", s->name->id);
+            fprintf(out, "%s n%d = ", c_type(s->value->type), s->name->id);
             emit_expr(out, s->value);
-            fprintf(out, ";\n    (void)n%d;\n", s->name->id);
+            fprintf(out, ";\n");
+            indent(out, depth);
+            fprintf(out, "(void)n%d;\n", s->name->id);
             break;
         case S_INCREASE: case S_DECREASE:
             fprintf(out, "n%d = %s(n%d, ", s->name->id, s->kind == S_INCREASE ? "ys_add" : "ys_subtract", s->name->id);
             emit_expr(out, s->value);
             fprintf(out, ", %d);\n", s->span.line);
             break;
+        case S_IF:
+            for (const Branch *b = s->branches; b; b = b->next) {
+                if (b->condition) {
+                    fputs(b == s->branches ? "if (" : " else if (", out);
+                    emit_expr(out, b->condition);
+                    fputs(") {\n", out);
+                } else fputs(" else {\n", out);
+                emit_block(out, b->body, depth + 1);
+                indent(out, depth);
+                fputc('}', out);
+            }
+            fputc('\n', out);
+            break;
         }
-        /* ما يُكتب في جملة واحدة يأتي في سطر واحد. */
         if (s->ends_sentence) {
-            if (wrote) fputs("    ys_end_line();\n", out);
+            if (wrote) { indent(out, depth); fputs("ys_end_line();\n", out); }
             wrote = false;
         }
     }
+}
+
+static void emit_signature(FILE *out, const Definition *d) {
+    fprintf(out, "static %s d%d(", d->kind == D_ADJECTIVE ? "bool" : c_type(d->type), d->id);
+    for (int i = 0; i < d->param_count; i++)
+        fprintf(out, "%s%s n%d", i ? ", " : "", c_type(d->params[i]->type), d->params[i]->id);
+    fputc(')', out);
+}
+
+void generate_c(FILE *out, const Program *program) {
+    fputs(runtime_source, out);
+    for (const Definition *d = program->definitions; d; d = d->next) {
+        emit_signature(out, d);
+        fputs(";\n", out);
+    }
+    for (const Definition *d = program->definitions; d; d = d->next) {
+        emit_signature(out, d);
+        fputs(" {\n", out);
+        for (const Branch *b = d->branches; b; b = b->next) {
+            if (d->kind == D_ADJECTIVE) {
+                fputs("    return ", out);
+                emit_expr(out, b->condition);
+                fputs(";\n", out);
+                continue;
+            }
+            if (b->condition) {
+                fputs("    if (", out);
+                emit_expr(out, b->condition);
+                fputs(") ", out);
+            } else fputs("    ", out);
+            fputs("return ", out);
+            emit_expr(out, b->value);
+            fputs(";\n", out);
+        }
+        fputs("}\n", out);
+    }
+    fputs("\nint main(void) {\n", out);
+    if (program->definitions) fputs("    ys_guard_stack();\n", out);
+    emit_block(out, program->commands, 1);
     fputs("    return ys_finish();\n}\n", out);
 }

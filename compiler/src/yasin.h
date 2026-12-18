@@ -89,43 +89,93 @@ int read_number_words(const Token *at, Case wanted, int64_t *value);
 
 /* ---- شجرة الإسناد ---- */
 
-typedef enum { TYPE_NUMBER, TYPE_TEXT } Type;
+typedef enum { TYPE_UNKNOWN, TYPE_NUMBER, TYPE_TEXT } Type;
+
+/* نوع يُستنتج: يُربط بغيره حتى يُعرف. */
+typedef struct TypeVar {
+    struct TypeVar *link;
+    Type type;
+} TypeVar;
+
+Type type_of(TypeVar *t);
 
 typedef struct Symbol {
     Letter *letters; /* بلا أل ولا إعراب */
     int count;
     bool definite, feminine;
-    Type type;
+    bool open; /* لم يُعرف جنسه بعد، كمعطى بلا تاء */
+    TypeVar *type;
     int id;
     struct Symbol *next;
 } Symbol;
 
-typedef enum { E_NUMBER, E_TEXT, E_NAME, E_MULTIPLY, E_ADD, E_SUBTRACT } ExprKind;
+typedef enum {
+    E_NUMBER, E_TEXT, E_NAME, E_MULTIPLY, E_ADD, E_SUBTRACT, E_REMAINDER, E_NEGATE, E_CALL,
+    /* الشروط */
+    E_GREATER, E_LESS, E_AT_LEAST, E_AT_MOST, E_EQUAL, E_NOT_EQUAL, E_IS, E_IS_NOT
+} ExprKind;
+
+struct Definition;
 
 typedef struct Expr {
     ExprKind kind;
-    Type type;
+    TypeVar *type;
     Span span;
     int64_t number;
     const char *text;
     size_t text_len;
     Symbol *name;
+    struct Definition *definition; /* للاستدعاء والصفة */
     struct Expr *left, *right;
 } Expr;
 
-typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE } StmtKind;
+struct Stmt;
+
+/* فرع شرط: condition فارغ في «وإلا». */
+typedef struct Branch {
+    Expr *condition;
+    Expr *value;        /* في التعريف */
+    struct Stmt *body;  /* في الأمر */
+    struct Branch *next;
+} Branch;
+
+typedef enum { D_VALUE, D_ADJECTIVE } DefinitionKind;
+
+typedef struct Definition {
+    DefinitionKind kind;
+    Symbol *head;        /* الاسم، أو الصفة */
+    Symbol *negation;    /* الصفة المقابلة بعد «وإلا» */
+    Symbol *words[4];    /* للتعريف المركب: «القيمة المطلقة» */
+    int word_count;
+    bool phrase;         /* المعطى باللام */
+    Symbol *params[2];
+    int param_count;
+    TypeVar *type;
+    Branch *branches;
+    const Token *start, *body, *end;
+    int id;
+    struct Definition *next;
+} Definition;
+
+typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF } StmtKind;
 
 typedef struct Stmt {
     StmtKind kind;
     Span span;
     Symbol *name;
     Expr *value;
+    Branch *branches;
     bool ends_sentence;
     struct Stmt *next;
 } Stmt;
 
-Stmt *parse(const Token *tokens);
-void print_tree(FILE *out, const Stmt *program);
-void generate_c(FILE *out, const Stmt *program);
+typedef struct {
+    Definition *definitions;
+    Stmt *commands;
+} Program;
+
+Program *parse(Token *tokens);
+void print_tree(FILE *out, const Program *program);
+void generate_c(FILE *out, const Program *program);
 
 #endif

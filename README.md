@@ -8,14 +8,14 @@
 
 يكتب هذا البرنامج `١٥`.
 
-> **English:** Yasin is an open-source, general-purpose programming language whose programs are real Classical Arabic sentences. It compiles to native code through C. It is at an early stage: only printing, variables and basic arithmetic work so far.
+> **English:** Yasin is an open-source, general-purpose programming language whose programs are real Classical Arabic sentences. It compiles to native code through C. It is at an early stage: printing, variables, arithmetic, definitions and conditionals work so far.
 
 ## الفكرة
 
 ليست ياسين لغة أجنبية بكلمات عربية، بل يقوم نحوها على نحو العربية نفسها:
 
 - **الجملة الفعلية تأمر:** «اكتبِ العمرَ.»
-- **الجملة الاسمية تعرّف:** «مربعُ العددِ هو العددُ مضروبًا في نفسِه.» (لم تعمل بعد)
+- **الجملة الاسمية تعرّف:** «مربعُ العددِ هو العددُ مضروبًا في نفسِه.»
 - **التشكيل اختياري:** لك أن تتركه، فإن كتبت حركة الإعراب فحصها المترجم.
 - **لكل برنامج معنى واحد:** ما احتمل قراءتين يُرفض ولا يُخمَّن معناه.
 
@@ -67,8 +67,8 @@ build/yasin run تجربة.يس
 | الميزة | الأمثلة | الحال |
 |---|---|---|
 | الكتابة والأسماء والجمع والطرح والضرب | ٠١–٠٤ | تعمل |
-| التعريفات والشروط | ٠٦ و٠٨–١٢ و١٥ | التالية |
-| التكرار | ١٣–١٤ و١٦–٢٠ | لاحقًا |
+| التعريفات والشروط | ٠٦ و٠٨–١٢ و١٥ | تعمل |
+| التكرار | ١٣–١٤ و١٦–٢٠ | التالية |
 | الإدخال والقوائم والسجلات | ٠٥ و٠٧ و٢١–٢٨ | لاحقًا |
 
 الأمثلة التي لم يحن دورها مكتوبة لتوجيه التصميم، ويرفضها المترجم الآن.

@@ -80,7 +80,7 @@ static char *join(const char *a, const char *b) {
     return out;
 }
 
-static int build(const Stmt *program, const char *output, bool execute) {
+static int build(const Program *program, const char *output, bool execute) {
     const char *base = getenv("TMPDIR");
     if (!base || !*base) base = "/tmp";
     char *dir = join(*base == '/' ? "" : "./", join(base, "/yasin-XXXXXX"));
@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
     if (!is_build && !is_run && !is_c && !is_tree) { fputs(usage, stderr); return 2; }
 
     read_source(argv[2]);
-    const Stmt *program = parse(lex());
+    const Program *program = parse(lex());
     if (is_c || is_tree) {
         if (is_c) generate_c(stdout, program);
         else print_tree(stdout, program);
