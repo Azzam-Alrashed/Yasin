@@ -43,6 +43,12 @@ typedef enum { QABIH, MULBIS, MUHAL } ErrorKind;
 
 extern Source source;
 
+/* إن ضُبط yasin_trap عاد الخطأ إليه بدل إنهاء البرنامج، وكُتبت الرسالة في yasin_errors. */
+#include <setjmp.h>
+extern jmp_buf *yasin_trap;
+extern FILE *yasin_errors;
+_Noreturn void yasin_give_up(void);
+
 _Noreturn void fail(Span at, ErrorKind kind, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 void warn(Span at, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -179,5 +185,9 @@ void print_tree(FILE *out, const Program *program);
 void generate_c(FILE *out, const Program *program);
 /* يشغّل البرنامج مباشرة بلا مترجم C، ويعيد رمز الخروج. */
 int evaluate(FILE *out, const Program *program);
+
+/* يشغّل نصًّا مباشرة دون أن ينهي البرنامج المستضيف، كتطبيق الآيباد.
+ * يكتب الناتج في out ورسالة الخطأ في err، ويعيد صفرًا إن نجح. */
+int yasin_run_source(const char *text, size_t len, FILE *out, FILE *err);
 
 #endif

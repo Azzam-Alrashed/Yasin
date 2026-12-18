@@ -24,6 +24,7 @@ build:
 test: build/yasin
 	tests/run.sh
 	YASIN_MODE=eval tests/run.sh
+	$(CC) $(CFLAGS) -o build/api tests/api.c $(filter-out build/main.o,$(OBJ)) && build/api
 
 clean:
 	rm -rf build

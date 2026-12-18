@@ -6,6 +6,15 @@
 #include <string.h>
 
 Source source;
+jmp_buf *yasin_trap;
+FILE *yasin_errors;
+
+#define ERRORS (yasin_errors ? yasin_errors : stderr)
+
+void yasin_give_up(void) {
+    if (yasin_trap) longjmp(*yasin_trap, 1);
+    exit(1);
+}
 
 void *allocate(size_t size) {
     /* عمر المترجم قصير، فتُترك الذاكرة لنظام التشغيل عند انتهائه. */
@@ -67,22 +76,23 @@ static void report(Span at, const char *label, const char *fmt, va_list args) {
         i += n ? (size_t)n : 1;
         column++;
     }
+    FILE *err = ERRORS;
     fflush(stdout);
-    fprintf(stderr, "%s:%d:%d: %s: ", source.path, at.line, column, label);
-    vfprintf(stderr, fmt, args);
-    fputs("\n    ", stderr);
+    fprintf(err, "%s:%d:%d: %s: ", source.path, at.line, column, label);
+    vfprintf(err, fmt, args);
+    fputs("\n    ", err);
     /* لا تُعرض محارف الاتجاه ولا محارف التحكم كما هي، فقد تخدع القارئ. */
     for (size_t i = start; i < end;) {
         uint32_t cp;
         int n = decode_utf8(source.text + i, source.len - i, &cp);
-        if (n == 0) { fputc('?', stderr); i++; continue; }
-        if (cp < 0x20 || cp == 0x7F) fputc(' ', stderr);
+        if (n == 0) { fputc('?', err); i++; continue; }
+        if (cp < 0x20 || cp == 0x7F) fputc(' ', err);
         else if ((cp >= 0x80 && cp < 0xA0) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069))
-            fprintf(stderr, "<U+%04X>", (unsigned)cp);
-        else fwrite(source.text + i, 1, (size_t)n, stderr);
+            fprintf(err, "<U+%04X>", (unsigned)cp);
+        else fwrite(source.text + i, 1, (size_t)n, err);
         i += (size_t)n;
     }
-    fputc('\n', stderr);
+    fputc('\n', err);
 }
 
 void fail(Span at, ErrorKind kind, const char *fmt, ...) {
@@ -91,7 +101,7 @@ void fail(Span at, ErrorKind kind, const char *fmt, ...) {
     va_start(args, fmt);
     report(at, labels[kind], fmt, args);
     va_end(args);
-    exit(1);
+    yasin_give_up();
 }
 
 void warn(Span at, const char *fmt, ...) {
@@ -104,9 +114,9 @@ void warn(Span at, const char *fmt, ...) {
 void fatal(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    fputs("ياسين: ", stderr);
-    vfprintf(stderr, fmt, args);
-    fputc('\n', stderr);
+    fputs("ياسين: ", ERRORS);
+    vfprintf(ERRORS, fmt, args);
+    fputc('\n', ERRORS);
     va_end(args);
-    exit(1);
+    yasin_give_up();
 }

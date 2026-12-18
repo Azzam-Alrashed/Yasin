@@ -1000,7 +1000,7 @@ static bool is_their(const Token *t) {
     return suffix_of(t, &stem) == THEIR && (word_is(&stem, 0, "أَوَّل") || word_is(&stem, 0, "ثَانِي"));
 }
 
-static const Token *dual_param;
+static const Token *dual_param = NULL;
 static bool names_pair(const Token *t) {
     return (word_is(t, 0, "أَوَّل") || word_is(t, 0, "ثَانِي")) && same_letters(t + 1, dual_param);
 }
@@ -1165,6 +1165,11 @@ static void parse_body(Definition *d) {
 }
 
 Program *parse(Token *tokens) {
+    /* يبدأ كل برنامج نظيفًا، فقد يشغّل المستضيف برامج كثيرة واحدًا بعد آخر. */
+    symbols = NULL;
+    definitions = NULL;
+    pair = NULL;
+    dual_param = NULL;
     Program *program = allocate(sizeof *program);
     Definition **tail = &program->definitions;
     for (tok = tokens; tok->kind != T_END;) {

@@ -3,6 +3,8 @@
 #include "yasin.h"
 
 #include <stdlib.h>
+
+#define ERRORS (yasin_errors ? yasin_errors : stderr)
 #include <string.h>
 
 typedef struct {
@@ -47,10 +49,10 @@ static FILE *output;
 
 static _Noreturn void stop(int line, const char *message) {
     fflush(output);
-    fputs("\nخطأ تشغيل في السطر ", stderr);
-    put_number(stderr, line);
-    fprintf(stderr, ": %s\n", message);
-    exit(1);
+    fputs("\nخطأ تشغيل في السطر ", ERRORS);
+    put_number(ERRORS, line);
+    fprintf(ERRORS, ": %s\n", message);
+    yasin_give_up();
 }
 
 static int64_t arithmetic(ExprKind kind, int64_t a, int64_t b, int line) {
@@ -76,8 +78,8 @@ static Value call(const Definition *d, const Expr *a, const Expr *b) {
     if (b) given[1] = eval(b);
     if (++depth > MAX_DEPTH) {
         fflush(output);
-        fputs("\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل تعريفًا يستدعي نفسه بلا نهاية\n", stderr);
-        exit(1);
+        fputs("\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل تعريفًا يستدعي نفسه بلا نهاية\n", ERRORS);
+        yasin_give_up();
     }
     for (int i = 0; i < d->param_count; i++) {
         saved[i] = *slot(d->params[i]);
@@ -160,8 +162,30 @@ static void run_block(const Stmt *s) {
 
 int evaluate(FILE *out, const Program *program) {
     output = out;
+    depth = 0;
+    if (values) memset(values, 0, sizeof *values * (size_t)capacity);
     run_block(program->commands);
     if (fflush(out) == 0 && !ferror(out)) return 0;
-    fputs("خطأ تشغيل: تعذّرت الكتابة\n", stderr);
+    fputs("خطأ تشغيل: تعذّرت الكتابة\n", ERRORS);
     return 1;
+}
+
+int yasin_run_source(const char *text, size_t len, FILE *out, FILE *err) {
+    jmp_buf trap;
+    jmp_buf *outer = yasin_trap;
+    FILE *outer_errors = yasin_errors;
+    char *copy = malloc(len + 1);
+    if (!copy) return 1;
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+    source = (Source){"", copy, len};
+    yasin_errors = err;
+    yasin_trap = &trap;
+    int code = 1;
+    if (setjmp(trap) == 0) code = evaluate(out, parse(lex()));
+    fflush(out);
+    yasin_trap = outer;
+    yasin_errors = outer_errors;
+    /* لا يُحرَّر النص: الشجرة تشير إليه، وهي لا تُحرَّر بعد. */
+    return code;
 }
