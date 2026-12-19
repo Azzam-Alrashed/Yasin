@@ -1,0 +1,32 @@
+{
+  "name": "yasin",
+  "displayName": "ياسين",
+  "description": "تلوين ملفات لغة ياسين (.يس)",
+  "version": "0.1.0",
+  "publisher": "yasin-lang",
+  "license": "MIT",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [{
+      "id": "yasin",
+      "aliases": ["ياسين", "Yasin"],
+      "extensions": [".يس"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "yasin",
+      "scopeName": "source.yasin",
+      "path": "./syntaxes/yasin.tmLanguage.json"
+    }],
+    "configurationDefaults": {
+      "[yasin]": {
+        "editor.wordWrap": "on",
+        "editor.unicodeHighlight.ambiguousCharacters": false,
+        "editor.unicodeHighlight.invisibleCharacters": true,
+        "editor.renderControlCharacters": true,
+        "editor.minimap.enabled": false
+      }
+    }
+  }
+}

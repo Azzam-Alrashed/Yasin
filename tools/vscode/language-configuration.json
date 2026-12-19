@@ -1,0 +1,6 @@
+{
+  "brackets": [["«", "»"]],
+  "autoClosingPairs": [{ "open": "«", "close": "»" }],
+  "surroundingPairs": [["«", "»"]],
+  "wordPattern": "[\\p{L}\\u064B-\\u0652\\u0670\\p{Nd}]+"
+}
