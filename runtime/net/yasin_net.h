@@ -88,6 +88,13 @@ void yn_dispatch(const yn_router *r, yn_request *req, yn_response *res);
 /* يخدم اتصالًا واحدًا: يقرأ طلبًا ويوجهه ويرد ويغلق. */
 int yn_serve_connection(const yn_router *r, int fd, yn_error *err);
 
+/* يخدم ملفات المجلد dir تحت البادئة prefix (مثل "/ملفات" أو "/")،
+ * بنوع MIME حسب الامتداد. المجلد يُخدم منه index.html. يرفض «..» بـ٤٠٣،
+ * والملف المفقود ٤٠٤. */
+int yn_route_static(yn_router *r, const char *prefix, const char *dir, yn_error *err);
+/* نوع MIME لاسم ملف حسب امتداده. */
+const char *yn_mime_type(const char *path);
+
 /* ---- الخطوة ١٠: القوالب ---- */
 
 /* يملأ قالب HTML بالقيم. «{{اسم}}» تُدرج قيمته مهرَّبة (& < > " ')،

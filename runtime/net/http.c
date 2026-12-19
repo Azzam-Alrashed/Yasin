@@ -230,6 +230,7 @@ typedef struct {
     char *method, *path;
     yn_handler h;
     void *ctx;
+    int owns_ctx; /* يُحرَّر السياق مع الموجِّه */
 } route;
 
 struct yn_router {
@@ -241,7 +242,11 @@ yn_router *yn_router_new(void) { return calloc(1, sizeof(yn_router)); }
 
 void yn_router_free(yn_router *r) {
     if (!r) return;
-    for (int i = 0; i < r->n; i++) { free(r->routes[i].method); free(r->routes[i].path); }
+    for (int i = 0; i < r->n; i++) {
+        free(r->routes[i].method);
+        free(r->routes[i].path);
+        if (r->routes[i].owns_ctx) free(r->routes[i].ctx);
+    }
     free(r->routes);
     free(r);
 }
@@ -260,7 +265,13 @@ int yn_route(yn_router *r, const char *method, const char *path, yn_handler h, v
         r->routes = nr;
         r->cap = cap;
     }
-    r->routes[r->n++] = (route){strdup(method), strdup(path), h, ctx};
+    r->routes[r->n++] = (route){strdup(method), strdup(path), h, ctx, 0};
+    return 0;
+}
+
+int yn_route_owned(yn_router *r, const char *method, const char *path, yn_handler h, void *ctx, yn_error *err) {
+    if (yn_route(r, method, path, h, ctx, err)) return -1;
+    r->routes[r->n - 1].owns_ctx = 1;
     return 0;
 }
 
