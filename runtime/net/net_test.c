@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <time.h>
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { failures++; fprintf(stderr, "✗ %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -37,7 +39,7 @@ static void test_tcp(void) {
 }
 
 /* يرسل طلبًا خامًا إلى منفذ ويرجع الرد كله. */
-__attribute__((unused)) static char *roundtrip(int port, const char *raw) {
+static char *roundtrip(int port, const char *raw) {
     yn_error err;
     int c = yn_connect("127.0.0.1", port, &err);
     if (c < 0) return NULL;
@@ -152,7 +154,78 @@ static void test_template(void) {
     free(e);
 }
 
+/* معالج لا يرد حتى يجتمع عنده ٤ زوار في وقت واحد، أو تمضي ثانيتان. */
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static int in_flight, max_in_flight;
+
+static void gather(const yn_request *req, yn_response *res, void *ctx) {
+    (void)req; (void)ctx;
+    pthread_mutex_lock(&mu);
+    if (++in_flight > max_in_flight) max_in_flight = in_flight;
+    pthread_cond_broadcast(&cv);
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 2;
+    while (max_in_flight < 4 && pthread_cond_timedwait(&cv, &mu, &until) == 0) {}
+    in_flight--;
+    pthread_mutex_unlock(&mu);
+    yn_respond(res, 200, NULL, "تم", strlen("تم"));
+}
+
+static int server_port;
+static void *client(void *arg) {
+    char *out = roundtrip(server_port, "GET /اجتمع HTTP/1.1\r\n\r\n");
+    *(int *)arg = out && strstr(out, "200 OK") && strstr(out, "\r\n\r\nتم");
+    free(out);
+    return NULL;
+}
+
+static void test_concurrency(void) {
+    yn_error err = {""};
+    yn_router *r = yn_router_new();
+    yn_route(r, "GET", "/", hello, NULL, &err);
+    yn_route(r, "GET", "/اجتمع", gather, NULL, &err);
+    yn_server *s = yn_server_start("127.0.0.1", 0, r, 4, &err);
+    CHECK(s != NULL);
+    if (!s) return;
+    server_port = yn_server_port(s);
+
+    /* زائر ساكن لا يرسل شيئًا لا يمنع غيره. */
+    int idle = yn_connect("127.0.0.1", server_port, &err);
+    char *out = roundtrip(server_port, "GET / HTTP/1.1\r\n\r\n");
+    CHECK(out && strstr(out, "<h1>أهلًا</h1>"));
+    free(out);
+    yn_close(idle);
+
+    /* أربعة زوار يُخدمون معًا. */
+    pthread_t t[4];
+    int ok[4] = {0};
+    for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, client, &ok[i]);
+    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+    for (int i = 0; i < 4; i++) CHECK(ok[i]);
+    CHECK(max_in_flight == 4);
+
+    /* حمل أكبر من عدد الخيوط: ٣٢ زائرًا متتابعين في ٨ خيوط عميل. */
+    for (int round = 0; round < 4; round++) {
+        pthread_t u[8];
+        int ok8[8];
+        for (int i = 0; i < 8; i++) pthread_create(&u[i], NULL, client, &ok8[i]);
+        for (int i = 0; i < 8; i++) { pthread_join(u[i], NULL); CHECK(ok8[i]); }
+    }
+
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    yn_server_stop(s);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    CHECK(b.tv_sec - a.tv_sec < 2); /* الإيقاف سريع */
+    yn_error e2 = {""};
+    CHECK(yn_connect("127.0.0.1", server_port, &e2) < 0); /* أُغلق المنفذ */
+    yn_router_free(r);
+}
+
 int main(void) {
+    test_concurrency();
     test_template();
     test_tcp();
     test_http_parse();

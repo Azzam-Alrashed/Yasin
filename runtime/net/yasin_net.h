@@ -97,4 +97,22 @@ char *yn_render(const char *tpl, const yn_pair *values, int n, yn_error *err);
 /* نسخة مهرَّبة لـHTML، يملكها المستدعي. */
 char *yn_html_escape(const char *s);
 
+/* ---- الخطوة ١١: التزامن ---- */
+
+/* خادم يخدم عدة زوار في وقت واحد بعدد ثابت من الخيوط. كل خيط يستقبل
+ * زائرًا ويخدمه، فالزائر البطيء لا يوقف غيره. وللقراءة والكتابة مهلة. */
+typedef struct yn_server yn_server;
+
+#define YN_DEFAULT_WORKERS 8
+#define YN_TIMEOUT_SECONDS 10
+
+/* يبدأ الخدمة في الخلفية ويرجع فورًا. الموجِّه لا يتغير بعد البدء،
+ * والمعالِج يُستدعى من خيوط مختلفة في وقت واحد. workers ≤ ٠ يعني الافتراضي. */
+yn_server *yn_server_start(const char *host, int port, const yn_router *r, int workers, yn_error *err);
+int yn_server_port(const yn_server *s);
+/* يوقف الاستقبال، وينتظر الزوار الحاليين، ويحرر الخادم. */
+void yn_server_stop(yn_server *s);
+/* يبدأ ولا يرجع إلا عند الخطأ: أبسط طريقة لتشغيل موقع. */
+int yn_serve(const char *host, int port, const yn_router *r, int workers, yn_error *err);
+
 #endif
