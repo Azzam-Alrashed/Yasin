@@ -109,11 +109,16 @@ typedef struct TypeVar {
 
 Type type_of(TypeVar *t);
 
+/* حال القيمة التي قد تكون خطأً، في موضع من البرنامج. */
+typedef enum { SAFE, MAY_FAIL, FAILED } Fault;
+
 typedef struct Symbol {
     Letter *letters; /* بلا أل ولا إعراب */
     int count;
     bool definite, feminine;
     bool open; /* لم يُعرف جنسه بعد، كمعطى بلا تاء */
+    bool fallible;  /* قيمته قد تكون خطأً، كما أُعلن */
+    Fault fault;    /* حاله الآن في الشرط: لم يُفحص، أو خطأ، أو سليم */
     TypeVar *type;
     int id;
     struct Symbol *next;
@@ -123,7 +128,9 @@ typedef enum {
     E_NUMBER, E_TEXT, E_NAME, E_MULTIPLY, E_ADD, E_SUBTRACT, E_REMAINDER, E_NEGATE, E_CALL, E_JOIN, E_LETTERS,
     E_LIST, E_FIRST, E_REST, E_EMPTY, E_APPEND, E_COUNT, E_RECORD, E_FIELD,
     /* الشروط */
-    E_GREATER, E_LESS, E_AT_LEAST, E_AT_MOST, E_EQUAL, E_NOT_EQUAL, E_IS, E_IS_NOT
+    E_GREATER, E_LESS, E_AT_LEAST, E_AT_MOST, E_EQUAL, E_NOT_EQUAL, E_IS, E_IS_NOT,
+    /* الخطأ: «خطأٌ «…»» و«إن كان … خطأً» و«سببُه» */
+    E_ERROR, E_IS_ERROR, E_REASON
 } ExprKind;
 
 struct Definition;
@@ -142,6 +149,8 @@ typedef struct Expr {
     int item_count;
     struct Record *record;
     int field;
+    bool may_fail; /* قد يكون خطأً: لا يُستعمل حتى يُفحص */
+    bool unwrap;   /* اسم قد يكون خطأً، وقد ثبت هنا أنه سليم */
 } Expr;
 
 /* «للشخصِ اسمٌ وعمرٌ.» */
@@ -179,6 +188,7 @@ typedef struct Definition {
     int param_count;
     TypeVar *type;
     Branch *branches;
+    bool fallible;       /* أحد نواتجه «خطأٌ» */
     const Token *start, *body, *end;
     int id;
     struct Definition *next;

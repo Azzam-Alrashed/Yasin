@@ -15,7 +15,21 @@ static Definition *definitions;
 static int definition_count;
 static Definition *pair; /* التعريف الذي معطاه مثنى، في أثناء جسمه */
 
+/* ما قد يكون خطأً لا يُستعمل حتى يُفحص (التصميم ٦-٢). ويجوز في موضعين فقط:
+ * قيمة «ليكن»، واسم «كان» قبل «خطأً». */
+static bool fallible_ok;
+
+/* ما فُحص بـ«إن كان … خطأً» ولم يكن اسمًا: يُحفظ ناتجه في اسم خفي،
+ * فيعود إليه الضمير، ويُقرأ منه إن ذُكرت العبارة نفسها في الجواب. */
+typedef struct Narrowed {
+    const struct Expr *value;
+    Symbol *as;
+    struct Narrowed *next;
+} Narrowed;
+static Narrowed *narrowed;
+
 static TypeVar NUMBER = {.type = TYPE_NUMBER}, TEXT = {.type = TYPE_TEXT};
+static TypeVar WRITABLE; /* للضمير بعد «اكتبْ»: عدد أو نص، لا قائمة ولا سجل */
 
 static TypeVar *root(TypeVar *t) {
     while (t->link) t = t->link;
@@ -169,7 +183,7 @@ static bool is_reserved(const Token *t) {
         "اكتب", "ليكن", "لتكن", "زد", "أنقص", "ثم", "في", "إليه", "إليها", "منه", "منها",
         "مضروبا", "مضروبة", "موصولا", "موصولة", "ملحقا", "ملحقة", "خالية", "به", "بها", "مضافا", "مضافة", "مطروحا", "مطروحة",
         "إن", "إذا", "وإلا", "إلا", "كان", "كانت", "لكل", "ما", "دام", "دامت", "من", "إلى", "هو", "هي", "أو", "غير", "لا",
-        "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي",
+        "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي", "خطأ",
     };
     for (size_t i = 0; i < sizeof words / sizeof *words; i++)
         if (word_is(t, 0, words[i])) return true;
@@ -318,23 +332,35 @@ static Expr *name_expr(Symbol *s, Span span) {
     return e;
 }
 
+static Expr *settle(Expr *e, bool ok);
+static bool by_pronoun; /* العبارة ضمير، فلا تُقتبس في الرسالة */
+
 /* مرجع الضمير: الاسم الوحيد في النطاق الذي يوافقه (القسم ٣-٣). */
 static Expr *pronoun(Suffix s, TypeVar *wanted, Span at) {
     if (pair && s != THEIR)
         fail(at, MULBIS, "المعطى اثنان، فاكتب «أولُهما» أو «ثانيهما» بدل الضمير");
     if (s == THEIR) fail(at, MUHAL, "«هما» اثنان، ولا يصلح هنا إلا واحد");
     Symbol *found = NULL, *other = NULL;
-    for (Symbol *c = symbols; c; c = c->next) {
-        if (!may_agree(c, s == HER) || !compatible(c->type, wanted)) continue;
+    /* الأسماء المعلنة، ثم ما فُحص بـ«إن كان … خطأً». */
+    Narrowed *n = narrowed;
+    for (Symbol *c = symbols; c || n; c = c ? c->next : NULL) {
+        if (!c) { c = n->as; n = n->next; }
+        if (!may_agree(c, s == HER)) continue;
+        if (wanted == &WRITABLE ? type_of(c->type) == TYPE_LIST || type_of(c->type) == TYPE_RECORD : !compatible(c->type, wanted))
+            continue;
         if (found) other = c;
         else found = c;
     }
     if (!found) fail(at, MUHAL, "لا اسم يعود إليه الضمير «%s» هنا", pronoun_names[s]);
+    if (wanted == &WRITABLE) wanted = NULL;
     if (other)
         fail(at, MULBIS, "الضمير «%s» يحتمل «%s» و«%s»، فاكتب الاسم", pronoun_names[s], symbol_text(found), symbol_text(other));
     agree(found, s == HER);
     if (wanted) unify(found->type, wanted);
-    return name_expr(found, at);
+    by_pronoun = true;
+    Expr *e = settle(name_expr(found, at), false);
+    by_pronoun = false;
+    return e;
 }
 
 static void require(const Expr *e, TypeVar *wanted) {
@@ -353,6 +379,106 @@ static void require(const Expr *e, TypeVar *wanted) {
 }
 
 static void need_number(const Expr *e) { require(e, &NUMBER); }
+
+/* ---- الخطأ قيمة (التصميم ٦-٢) ---- */
+
+static bool same_expr(const Expr *a, const Expr *b) {
+    if (!a || !b) return a == b;
+    if (a->kind != b->kind || a->number != b->number || a->name != b->name || a->definition != b->definition
+        || a->field != b->field || a->item_count != b->item_count || a->text_len != b->text_len)
+        return false;
+    if (a->text_len && memcmp(a->text, b->text, a->text_len)) return false;
+    for (int i = 0; i < a->item_count; i++)
+        if (!same_expr(a->items[i], b->items[i])) return false;
+    return same_expr(a->left, b->left) && same_expr(a->right, b->right);
+}
+
+/* العبارة كما كُتبت بلا تشكيل، لتوضع في جملة الإصلاح المقترحة فلا تخالف حركتُها موقعَها. */
+static const char *plain_text(Span at) {
+    char *out = allocate(at.end - at.start + 1), *p = out;
+    for (size_t i = at.start; i < at.end;) {
+        uint32_t cp = 0;
+        int n = decode_utf8(source.text + i, at.end - i, &cp);
+        if (n <= 0) n = 1;
+        if (!(cp >= 0x64B && cp <= 0x652)) { memcpy(p, source.text + i, (size_t)n); p += n; }
+        i += (size_t)n;
+    }
+    return out;
+}
+
+static bool feminine_expr(const Expr *e) {
+    const Symbol *s = e->kind == E_NAME ? e->name : e->kind == E_CALL ? e->definition->head : NULL;
+    return s && !s->open && s->feminine;
+}
+
+/* استُعمل ما قد يكون خطأً قبل فحصه: يُرفض، ومعه الجملة التي تصلحه. */
+static bool in_definition;
+
+static _Noreturn void unhandled(const Expr *e) {
+    const char *text = plain_text(e->span);
+    if (in_definition) /* في الخبر: ينقل التعريف الخطأ أو يستبدل به قيمة */
+        fail(e->span, MUHAL, "«%s» قد %s خطأً ولم يُعالَج ذلك. افحص%s في التعريف قبل أن تستعمل%s، مثل: "
+             "… خطأٌ إن %s %s خطأً، وإلا فهو …", text, feminine_expr(e) ? "تكون" : "يكون",
+             feminine_expr(e) ? "ها" : "ه", feminine_expr(e) ? "ها" : "ه", feminine_expr(e) ? "كانت" : "كان", text);
+    if (feminine_expr(e))
+        fail(e->span, MUHAL, "«%s» قد تكون خطأً ولم يُعالَج ذلك. افحصها قبل أن تستعملها، مثل: "
+             "إن كانت %s خطأً فاكتبْ سببَها، وإلا فاكتبْها.", text, text);
+    fail(e->span, MUHAL, "«%s» قد يكون خطأً ولم يُعالَج ذلك. افحصه قبل أن تستعمله، مثل: "
+         "إن كان %s خطأً فاكتبْ سببَه، وإلا فاكتبْه.", text, text);
+}
+
+/* حال ما قد يكون خطأً في موضعه: سليم بعد الفحص فيُقرأ، أو لم يُفحص، أو ثبت أنه خطأ.
+ * ok: يجوز هنا ما لم يُفحص. */
+static Expr *settle(Expr *e, bool ok) {
+    if (e->kind == E_CALL && e->may_fail)
+        for (const Narrowed *n = narrowed; n; n = n->next)
+            if (same_expr(n->value, e)) {
+                Span span = e->span;
+                e = name_expr(n->as, span);
+                break;
+            }
+    if (e->kind == E_NAME && e->name->fallible) {
+        if (e->name->fault == SAFE) {
+            e->unwrap = true;
+            return e;
+        }
+        e->may_fail = true;
+        if (e->name->fault == FAILED && !ok) {
+            bool her = !e->name->open && e->name->feminine;
+            const char *what = by_pronoun ? "الضمير يعود إلى" : plain_text(e->span);
+            fail(e->span, MUHAL, her ? "%s%s%s خطأ هنا، فلا قيمة لها تُستعمل. اكتبْ سببَها بدلها، مثل «فاكتبْ سببَها»"
+                                     : "%s%s%s خطأ هنا، فلا قيمة له تُستعمل. اكتبْ سببَه بدله، مثل «فاكتبْ سببَه»",
+                 by_pronoun ? "" : "«", what, by_pronoun ? "" : "»");
+        }
+    }
+    if (e->may_fail && !ok) unhandled(e);
+    return e;
+}
+
+/* بعد «إن كان X خطأً»: X خطأ في جواب هذا الشرط. يعيد الاسم الذي يحمله، أو NULL. */
+static Symbol *begin_check(Expr *condition) {
+    if (!condition || condition->kind != E_IS_ERROR || !condition->left->may_fail) return NULL;
+    Expr *x = condition->left;
+    if (x->kind == E_NAME) {
+        x->name->fault = FAILED;
+        return x->name;
+    }
+    const Symbol *head = x->definition->head;
+    Symbol *s = allocate(sizeof *s);
+    *s = *head;
+    s->next = NULL;
+    s->type = x->type;
+    s->fallible = true;
+    s->fault = FAILED;
+    s->id = ++symbol_count;
+    Narrowed *n = allocate(sizeof *n);
+    n->value = x;
+    n->as = s;
+    n->next = narrowed;
+    narrowed = n;
+    condition->name = s;
+    return s;
+}
 
 /* ---- الحروف المتصلة: و، ل ---- */
 
@@ -572,9 +698,48 @@ static Expr *parse_field(Case wanted) {
     return NULL;
 }
 
+/* «سببُه» و«سببُ الصفحةِ»: نص الخطأ، بعد أن ثبت بـ«إن كان … خطأً». */
+static Expr *parse_reason(int found, Case wanted) {
+    Expr *e = new_expr(E_REASON, &TEXT, tok->span);
+    Suffix s = (Suffix)(found - 1);
+    if (s == THEIR) fail(tok->span, MUHAL, "«هما» اثنان، ولا يصلح هنا إلا واحد");
+    if (s) {
+        Token stem;
+        suffix_of(tok, &stem);
+        check_head(tok, stem.count, wanted);
+        check_pronoun(tok, stem.count, wanted, s);
+        Span at = tok->span;
+        tok++;
+        Symbol *found_symbol = NULL;
+        Narrowed *n = narrowed;
+        for (Symbol *c = symbols; c || n; c = c ? c->next : NULL) {
+            if (!c) { c = n->as; n = n->next; }
+            if (!c->fallible || c->fault != FAILED || !may_agree(c, s == HER)) continue;
+            if (found_symbol) fail(at, MULBIS, "الضمير «%s» يحتمل «%s» و«%s»، فاكتب الاسم", pronoun_names[s], symbol_text(found_symbol), symbol_text(c));
+            found_symbol = c;
+        }
+        if (!found_symbol)
+            fail(at, MUHAL, "لا خطأ هنا يعود إليه الضمير «%s». «سببُه» يأتي في جواب «إن كان … خطأً»، مثل: "
+                 "إن كان متوسطُ الأعدادِ خطأً فاكتبْ سببَه.", pronoun_names[s]);
+        agree(found_symbol, s == HER);
+        e->left = name_expr(found_symbol, at);
+    } else {
+        check_head(tok, tok->count, wanted);
+        tok++;
+        fallible_ok = true;
+        Expr *of = parse_primary(JARR);
+        if (of->kind != E_NAME || !of->name->fallible || of->name->fault != FAILED)
+            fail(of->span, MUHAL, "لا سبب إلا للخطأ، ولم يثبت هنا أن «%s» خطأ. افحصه أولًا بـ«إن كان … خطأً»", plain_text(of->span));
+        e->left = of;
+    }
+    e->span.end = tok[-1].span.end;
+    return e;
+}
+
 static Expr *parse_builtin(Case wanted) {
     Span span = tok->span;
     int found;
+    if ((found = annexed_at("سَبَب"))) return parse_reason(found, wanted);
     if ((found = annexed_at("سَالِب"))) {
         Expr *e = new_expr(E_NEGATE, &NUMBER, span);
         e->left = argument(found, wanted, &NUMBER);
@@ -653,6 +818,7 @@ static Expr *parse_builtin(Case wanted) {
 static Expr *call(Definition *d, Span span) {
     Expr *e = new_expr(E_CALL, d->type, span);
     e->definition = d;
+    e->may_fail = d->fallible;
     return e;
 }
 
@@ -716,7 +882,7 @@ static Expr *parse_call(Case wanted) {
     return NULL;
 }
 
-static Expr *parse_primary(Case wanted) {
+static Expr *primary(Case wanted) {
     if (tok->kind == T_STRING) {
         Expr *e = new_expr(E_TEXT, &TEXT, tok->span);
         e->text = tok->string;
@@ -744,6 +910,8 @@ static Expr *parse_primary(Case wanted) {
     if (r && !starts_with_al(tok)) return parse_record(r, wanted, alif);
     Expr *e = parse_builtin(wanted);
     if (e) return e;
+    if (word_is(tok, 0, "خَطَأ"))
+        fail(tok->span, MUHAL, "«خطأ» لا يكون إلا ناتجًا لتعريف، مثل: متوسطُ القائمةِ خطأٌ «القائمة خالية» إن كانت القائمةُ خاليةً، وإلا فهو …");
     require_name("عدد أو نص أو اسم");
     if ((e = parse_field(wanted))) return e;
     if ((e = parse_call(wanted))) return e;
@@ -758,6 +926,12 @@ static Expr *parse_primary(Case wanted) {
         tok++;
     }
     return e;
+}
+
+static Expr *parse_primary(Case wanted) {
+    bool ok = fallible_ok;
+    fallible_ok = false;
+    return settle(primary(wanted), ok);
 }
 
 typedef struct {
@@ -789,6 +963,7 @@ static Expr *parse_expr(Case wanted) {
     bool feminine, other;
     const Operation *op = operation_at(tok, &feminine);
     if (!op) return left;
+    if (left->may_fail) unhandled(left);
     bool join = op->kind == E_JOIN, append = op->kind == E_APPEND;
     if (join) require(left, &TEXT);
     else if (append) require(left, list_of(new_type()));
@@ -890,11 +1065,30 @@ static Expr *parse_condition(bool dama) {
     if (comparison_at(tok, &kind) || word_is(tok, 0, "غَيْر") || word_is(tok, 0, "خَالِيَة") || adjective_at(tok, &negated, &feminine, &alif))
         subject = pronoun(kanat ? HER : HIS, NULL, span);
     else {
+        fallible_ok = !dama;
         subject = parse_expr(RAF);
+        fallible_ok = false;
         if (kanat && !expr_agrees(subject, true))
             fail(span, QABIH, dama ? "«دامت» للمؤنث، وما بعدها مذكر، فاكتب «دام»" : "«كانت» للمؤنث، وما بعدها مذكر، فاكتب «كان»");
     }
     Span at = tok->span;
+    if (word_is(tok, 0, "خَطَأ")) { /* «إن كان متوسطُ الأعدادِ خطأً» */
+        if (dama) fail(tok->span, QABIH, "يُفحص الخطأ بـ«إن كان … خطأً»، لا بـ«ما دام»");
+        check_ending(tok, NASB, INDEFINITE, false);
+        tok++;
+        if (!subject->may_fail) {
+            const Symbol *n = subject->kind == E_NAME ? subject->name : NULL;
+            if (n && n->fallible) /* ثبت قبل هذا أنه سليم */
+                warn(subject->span, feminine_expr(subject) ? "ثبت قبل هذا أن «%s» ليست خطأً، فلا حاجة إلى فحصها مرة أخرى"
+                                                           : "ثبت قبل هذا أن «%s» ليس خطأً، فلا حاجة إلى فحصه مرة أخرى", plain_text(subject->span));
+            else warn(subject->span, "«%s» لا يكون خطأً أبدًا، فلا حاجة إلى الفحص", plain_text(subject->span));
+        }
+        Expr *e = new_expr(E_IS_ERROR, &NUMBER, at);
+        e->left = subject;
+        e->span.end = tok[-1].span.end;
+        return e;
+    }
+    if (subject->may_fail) unhandled(subject);
     if (comparison_at(tok, &kind)) {
         check_ending(tok, NASB, ANNEXED, false);
         tok += 2;
@@ -974,7 +1168,8 @@ static bool skip_pronoun(Symbol *owner, int skip) {
 /* أول الكلمة فعل من الأفعال المبنية؟ skip لتخطي واو العطف أو فائه. */
 static bool verb_at(const Token *t, int skip, StmtKind *kind, bool *feminine) {
     static const struct { const char *form; StmtKind kind; bool feminine; } verbs[] = {
-        {"اكْتُبْ", S_WRITE, false}, {"ليَكُنْ", S_LET, false}, {"لتَكُنْ", S_LET, true},
+        {"اكْتُبْ", S_WRITE, false}, {"اكْتُبْه", S_WRITE, false}, {"اكْتُبْهَا", S_WRITE, false},
+        {"ليَكُنْ", S_LET, false}, {"لتَكُنْ", S_LET, true},
         {"زِدْ", S_INCREASE, false}, {"أَنْقِصْ", S_DECREASE, false},
     };
     for (size_t i = 0; i < sizeof verbs / sizeof *verbs; i++)
@@ -1015,6 +1210,14 @@ static Symbol *declare(const Token *t, const Name *name, TypeVar *type, bool fem
 
 static Stmt *parse_command(StmtKind kind, bool feminine) {
     Stmt *s = new_stmt(kind, tok->span);
+    Token stem;
+    Suffix object = kind == S_WRITE ? suffix_of(tok, &stem) : NO_SUFFIX;
+    if (object) { /* «اكتبْه»: المفعول ضمير متصل */
+        Span at = tok->span;
+        tok++;
+        s->value = pronoun(object, &WRITABLE, at);
+        return s;
+    }
     check_jussive(tok);
     tok++;
     if (kind == S_WRITE) {
@@ -1039,12 +1242,18 @@ static Stmt *parse_command(StmtKind kind, bool feminine) {
         if (dual || plural) fail(tok->span, QABIH, "«%.*s»: المثنى والجمع السالم غير مدعومين اسمًا بعد", WORD(tok));
         check_ending(tok, RAF, name.definite ? DEFINITE : PROPER, false);
         tok++;
+        fallible_ok = true;
         s->value = parse_expr(NASB);
+        fallible_ok = false;
         s->name = declare(named, &name, s->value->type, feminine);
+        s->name->fallible = s->value->may_fail;
+        s->name->fault = s->value->may_fail ? MAY_FAIL : SAFE;
         return s;
     }
     const Token *target = tok;
     s->name = use_name(NASB);
+    if (s->name->fallible)
+        fail(target->span, MUHAL, "«%.*s» قد يكون خطأً، فلا يُزاد ولا يُنقص", WORD(target));
     if (!unify(s->name->type, &NUMBER)) fail(target->span, MUHAL, "«%.*s» نص، ولا يُزاد ولا يُنقص إلا العدد", WORD(target));
     s->value = parse_expr(NASB);
     need_number(s->value);
@@ -1154,10 +1363,18 @@ static Stmt *parse_answer(void) {
 static Stmt *parse_if_command(void) {
     Stmt *s = new_stmt(S_IF, tok->span);
     Branch **tail = &s->branches;
+    Narrowed *saved = narrowed;
+    Symbol *checked[64];
+    int checks = 0;
     for (int skip = 0;; skip = 1) {
         Branch *b = allocate(sizeof *b);
         b->condition = parse_if(skip);
+        Symbol *x = begin_check(b->condition);
         b->body = parse_answer();
+        if (x) { /* ما بعد هذا الجواب لا يبلغه إلا السليم */
+            x->fault = SAFE;
+            if (checks < 64) checked[checks++] = x;
+        }
         *tail = b;
         tail = &b->next;
         if (tok[-1].kind == T_PERIOD) break;
@@ -1171,6 +1388,8 @@ static Stmt *parse_if_command(void) {
         }
         if (!else_if_at(tok)) unexpected("«وإن» أو «وإلا»");
     }
+    for (int i = 0; i < checks; i++) checked[i]->fault = MAY_FAIL; /* لا يبقى الفحص بعد جملته */
+    narrowed = saved;
     s->ends_sentence = true;
     return s;
 }
@@ -1313,6 +1532,8 @@ static void check_new_definition(const Definition *d, const Token *at) {
     }
 }
 
+static bool returns_error(const Token *t);
+
 /* صدر التعريف: الاسم والمعطى. يُقرأ قبل الأجسام ليُستدعى التعريف قبل موضعه. */
 static Definition *parse_head(void) {
     Definition *d = allocate(sizeof *d);
@@ -1396,6 +1617,7 @@ static Definition *parse_head(void) {
     }
     check_new_definition(d, first);
     d->body = tok;
+    d->fallible = d->kind == D_VALUE && returns_error(tok);
     while (tok->kind != T_PERIOD && tok->kind != T_END) tok++;
     if (tok->kind == T_END) fail(tok->span, QABIH, "لم تُختم الجملة الأخيرة بنقطة");
     d->end = ++tok;
@@ -1403,7 +1625,44 @@ static Definition *parse_head(void) {
     return d;
 }
 
+/* قيمة فرع من التعريف، ومنها «خطأٌ «…»»، و«خطأٌ» وحده ينقل خطأً فُحص في شرطه. */
+static Expr *branch_value(const Definition *d, const Branch *b) {
+    if (!word_is(tok, 0, "خَطَأ")) return parse_expr(RAF);
+    if (!d->fallible) fail(tok->span, QABIH, "«خطأ» هنا لا يُفهم ناتجًا للتعريف، فاكتبه في أول القيمة: خطأٌ «…»");
+    Expr *e = new_expr(E_ERROR, new_type(), tok->span);
+    check_ending(tok, RAF, INDEFINITE, false);
+    tok++;
+    if (tok->kind != T_PERIOD && tok->kind != T_COMMA && !if_at(tok, 0)) {
+        e->left = parse_expr(RAF);
+        if (!unify(e->left->type, &TEXT))
+            fail(e->left->span, MUHAL, "سبب الخطأ نص يقرؤه المستعمل، وهذا %s، مثل: خطأٌ «القائمة خالية»", type_name(e->left->type));
+    } else {
+        const Expr *c = b->condition;
+        if (!c || c->kind != E_IS_ERROR || !c->left->may_fail)
+            fail(e->span, MUHAL, "«خطأٌ» بلا سبب ينقل خطأً فُحص في شرطه، مثل «خطأٌ إن كان متوسطُها خطأً». "
+                 "وإلا فاكتبْ سببه نصًّا، مثل: خطأٌ «القائمة خالية»");
+        Expr *reason = new_expr(E_REASON, &TEXT, e->span);
+        reason->left = name_expr(c->name ? c->name : c->left->name, e->span);
+        e->left = reason;
+    }
+    e->span.end = tok[-1].span.end;
+    return e;
+}
+
+/* أفي التعريف قيمة «خطأٌ»؟ تُعرف قبل الأجسام، لأن التعريف قد يُستدعى قبل موضعه. */
+static bool returns_error(const Token *t) {
+    for (const Token *start = t; t->kind != T_PERIOD && t->kind != T_END; t++) {
+        if (t != start && !else_at(t - 1) && t[-1].kind != T_COMMA) continue;
+        const Token *w = t;
+        int skip = has_prefix(w, FA) || has_prefix(w, WAW) ? 1 : 0;
+        if (word_is(w, skip, "هُوَ") || word_is(w, skip, "هِيَ")) { w++; skip = 0; }
+        if (word_is(w, skip, "خَطَأ") || (skip && word_is(w, 0, "خَطَأ"))) return true;
+    }
+    return false;
+}
+
 static void parse_body(Definition *d) {
+    in_definition = true;
     tok = (Token *)d->body;
     symbols = d->param_count == 1 ? d->params[0] : NULL;
     pair = d->param_count == 2 ? d : NULL;
@@ -1429,21 +1688,40 @@ static void parse_body(Definition *d) {
     }
     if (tok->kind == T_PERIOD) unexpected("خبر للمبتدأ");
     bool otherwise = false;
+    Narrowed *saved = narrowed;
     for (;;) {
         skip_pronoun(d->head, 0);
         Branch *b = allocate(sizeof *b);
-        b->value = parse_expr(RAF);
+        /* يُقرأ الشرط قبل القيمة التي تسبقه، فيُعرف في القيمة ما فحصه: «صفرٌ إن كان متوسطُها خطأً». */
+        Token *value = tok, *condition = tok, *after = NULL;
+        while (condition->kind != T_PERIOD && condition->kind != T_END && !else_at(condition) && !if_at(condition, 0))
+            condition++;
+        Symbol *x = NULL;
+        if (if_at(condition, 0)) {
+            tok = condition;
+            b->condition = parse_if(0);
+            x = begin_check(b->condition);
+            after = tok;
+            tok = value;
+        }
+        b->value = branch_value(d, b);
+        if (after) {
+            if (tok != condition) unexpected("«إن» وشرطها، أو نقطة");
+            tok = after;
+        }
+        if (x) x->fault = SAFE; /* ما بعد هذه القيمة لا يبلغه إلا السليم */
         if (!unify(d->type, b->value->type)) fail(b->value->span, MUHAL, "نواتج التعريف مختلفة النوع: عدد ونص");
         *tail = b;
         tail = &b->next;
-        if (if_at(tok, 0)) b->condition = parse_if(0);
         if (tok->kind == T_COMMA) tok++;
         if (!b->condition) {
             if (tok->kind != T_PERIOD) unexpected("نقطة تختم التعريف");
+            narrowed = saved;
             return;
         }
         if (tok->kind == T_PERIOD) {
             if (!otherwise) fail(tok->span, QABIH, "تعريف القيمة المشروط يحتاج إلى «وإلا» تبيّن قيمته في غير ذلك");
+            narrowed = saved;
             return;
         }
         if (else_at(tok)) {
@@ -1513,6 +1791,8 @@ Program *parse(Token *tokens) {
     symbols = NULL;
     definitions = NULL;
     pair = NULL;
+    narrowed = NULL;
+    fallible_ok = in_definition = by_pronoun = false;
     dual_param = NULL;
     records = NULL;
     Record **record_tail = &records;
@@ -1535,6 +1815,7 @@ Program *parse(Token *tokens) {
         if (tok->kind == T_PERIOD) tok++;
     }
     for (Definition *d = program->definitions; d; d = d->next) parse_body(d);
+    in_definition = false;
     symbols = NULL;
     pair = NULL;
     tok = tokens;
@@ -1572,6 +1853,7 @@ static void print_expr(FILE *out, const Expr *e) {
         [E_FIRST] = "أول", [E_REST] = "باقي", [E_APPEND] = "ألحق", [E_COUNT] = "عدد عناصر",
         [E_GREATER] = "أكبر", [E_LESS] = "أصغر", [E_AT_LEAST] = "لا يقل", [E_AT_MOST] = "لا يزيد",
         [E_EQUAL] = "يساوي", [E_NOT_EQUAL] = "لا يساوي", [E_IS_NOT] = "ليس",
+        [E_ERROR] = "خطأ", [E_REASON] = "سبب",
     };
     switch (e->kind) {
     case E_NUMBER: fprintf(out, "%lld", (long long)e->number); return;
@@ -1589,6 +1871,10 @@ static void print_expr(FILE *out, const Expr *e) {
         return;
     case E_FIELD: fprintf(out, "(%s", symbol_text(e->record->fields[e->field])); break;
     case E_EMPTY: fputs(e->number ? "(غير خالية" : "(خالية", out); break;
+    case E_IS_ERROR:
+        fputs("(خطأ؟", out);
+        if (e->name) fprintf(out, " %s#%d", symbol_text(e->name), e->name->id);
+        break;
     case E_IS_NOT:
         fprintf(out, "(%s ", names[e->kind]);
         print_definition_name(out, e->definition);

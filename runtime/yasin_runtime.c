@@ -74,6 +74,13 @@ union ys_item {
     ys_item *record;
 };
 
+/* قيمة قد تكون خطأً: إن كان failed ففي reason سببه، وإلا ففي value القيمة. */
+typedef struct {
+    bool failed;
+    ys_text reason;
+    ys_item value;
+} ys_result;
+
 /* القوائم والسجلات لا تُحرَّر بعد، حتى يأتي نظام الملكية. */
 static ys_item *ys_items(size_t n) {
     ys_item *items = malloc(sizeof(ys_item) * (n ? n : 1));

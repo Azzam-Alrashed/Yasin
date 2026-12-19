@@ -13,6 +13,7 @@ typedef struct Value {
     size_t len;
     struct Value *items; /* عناصر القائمة أو حقول السجل */
     size_t count;
+    bool failed; /* خطأ، وسببه في text */
 } Value;
 
 static Value *new_values(size_t n) {
@@ -176,6 +177,19 @@ static Value eval(const Expr *e) {
     case E_NEGATE: v.number = arithmetic(E_SUBTRACT, 0, eval(e->left).number, e->span.line); break;
     case E_CALL: case E_IS: v = call(e->definition, e->left, e->right); break;
     case E_IS_NOT: v.number = !call(e->definition, e->left, NULL).number; break;
+    case E_ERROR: v = eval(e->left); v.failed = true; break;
+    case E_IS_ERROR: {
+        Value x = eval(e->left);
+        if (e->name) *slot(e->name) = x;
+        v.number = x.failed;
+        break;
+    }
+    case E_REASON: {
+        Value x = eval(e->left);
+        v.text = x.text;
+        v.len = x.len;
+        break;
+    }
     case E_EQUAL: case E_NOT_EQUAL: {
         Value a = eval(e->left), b = eval(e->right);
         bool same = type_of(e->left->type) == TYPE_TEXT
