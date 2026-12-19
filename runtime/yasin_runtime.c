@@ -164,7 +164,7 @@ static void ys_overflow(int number) {
 }
 
 /* الإجراء الذي لا يُرجع قد يصير حلقة لا تملأ المكدس، فيُعدّ عمق الاستدعاء. */
-static long ys_depth;
+static _Thread_local long ys_depth; /* لكل خيط عمقه، فالصفحات تُخدم معًا */
 static inline void ys_enter(void) {
     if (++ys_depth > 1000000) ys_overflow(0);
 }

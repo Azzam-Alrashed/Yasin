@@ -48,13 +48,17 @@ static void *worker(void *arg) {
 }
 
 yn_server *yn_server_start(const char *host, int port, const yn_router *r, int workers, yn_error *err) {
+    int fd = yn_listen(host, port, err);
+    return fd < 0 ? NULL : yn_server_start_fd(fd, r, workers, err);
+}
+
+yn_server *yn_server_start_fd(int fd, const yn_router *r, int workers, yn_error *err) {
     if (workers <= 0) workers = YN_DEFAULT_WORKERS;
     yn_server *s = calloc(1, sizeof *s);
-    if (!s) { yn_fail(err, "نفدت الذاكرة"); return NULL; }
+    if (!s) { yn_close(fd); yn_fail(err, "نفدت الذاكرة"); return NULL; }
     s->router = r;
     s->wake[0] = s->wake[1] = -1;
-    s->fd = yn_listen(host, port, err);
-    if (s->fd < 0) goto fail;
+    s->fd = fd;
     if ((s->port = yn_local_port(s->fd, err)) < 0) goto fail;
     if (set_blocking(s->fd, 0) || pipe(s->wake)) { yn_fail(err, "تعذّر تجهيز الخادم"); goto fail; }
     s->threads = calloc((size_t)workers, sizeof *s->threads);
@@ -91,7 +95,12 @@ void yn_server_stop(yn_server *s) {
 }
 
 int yn_serve(const char *host, int port, const yn_router *r, int workers, yn_error *err) {
-    yn_server *s = yn_server_start(host, port, r, workers, err);
+    int fd = yn_listen(host, port, err);
+    return fd < 0 ? -1 : yn_serve_fd(fd, r, workers, err);
+}
+
+int yn_serve_fd(int fd, const yn_router *r, int workers, yn_error *err) {
+    yn_server *s = yn_server_start_fd(fd, r, workers, err);
     if (!s) return -1;
     for (int i = 0; i < s->n; i++) pthread_join(s->threads[i], NULL);
     yn_fail(err, "توقف الخادم");

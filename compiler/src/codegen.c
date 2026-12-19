@@ -3,7 +3,7 @@
 
 #include <ctype.h>
 
-extern const char runtime_source[];
+extern const char runtime_source[], net_source[], web_source[];
 
 static const char *c_type(TypeVar *t) {
     switch (type_of(t)) {
@@ -82,6 +82,11 @@ static void emit_expr(FILE *out, const Expr *e) {
         fprintf(out, "p%d(", e->procedure->id);
         if (e->left) emit_expr(out, e->left);
         if (e->right) { fputs(", ", out); emit_expr(out, e->right); }
+        fputc(')', out);
+        break;
+    case E_OPEN_SERVER:
+        fputs("ys_open_server(", out);
+        emit_expr(out, e->left);
         fputc(')', out);
         break;
     case E_READ_FILE:
@@ -279,6 +284,18 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
             fputs(");\n", out);
             called = true;
             break;
+        case S_SEND:
+            fputs("ys_send(", out);
+            if (type_of(s->value->type) != TYPE_TEXT) fputs("ys_number_text(", out);
+            emit_expr(out, s->value);
+            if (type_of(s->value->type) != TYPE_TEXT) fputc(')', out);
+            fprintf(out, ", %lld);\n", s->limit ? (long long)s->limit->number : 0LL);
+            break;
+        case S_SERVE:
+            fputs("ys_serve(", out);
+            emit_expr(out, s->value);
+            fprintf(out, ", %d);\n", s->span.line);
+            break;
         case S_RETURN:
             fputs("return ", out);
             emit_expr(out, s->value);
@@ -316,8 +333,29 @@ static void emit_signature(FILE *out, const Definition *d) {
     fputc(')', out);
 }
 
+static bool expr_serves(const Expr *e) {
+    return e && (e->kind == E_OPEN_SERVER || expr_serves(e->left) || expr_serves(e->right));
+}
+
+static bool block_serves(const Stmt *s) {
+    for (; s; s = s->next) {
+        if (s->kind == S_SERVE || expr_serves(s->value) || block_serves(s->body)) return true;
+        for (const Branch *b = s->branches; b; b = b->next)
+            if (block_serves(b->body)) return true;
+    }
+    return false;
+}
+
+/* يعطي مترجم C ما يحتاجه البرنامج: الشبكة وخيوطها لمن يخدم صفحات فقط. */
+bool program_serves(const Program *program) { return program->pages || block_serves(program->commands); }
+
 void generate_c(FILE *out, const Program *program) {
     fputs(runtime_source, out);
+    bool web = program_serves(program);
+    if (web) {
+        fputs(net_source, out);
+        fputs(web_source, out);
+    }
     for (const Definition *d = program->definitions; d; d = d->next) {
         emit_signature(out, d);
         fputs(";\n", out);
@@ -375,8 +413,18 @@ void generate_c(FILE *out, const Program *program) {
         }
         fputs("}\n", out);
     }
+    for (const Procedure *p = program->pages; p; p = p->next) {
+        fprintf(out, "static void g%d(void) {\n    ys_enter();\n", p->id);
+        emit_block(out, p->body, 1);
+        fprintf(out, "    ys_depth--;\n}\nstatic ys_page_entry e%d = {g%d};\n", p->id, p->id);
+    }
     fputs("\nint main(void) {\n", out);
     if (program->definitions || program->procedures) fputs("    ys_guard_stack();\n", out);
+    for (const Procedure *p = program->pages; p; p = p->next) {
+        fputs("    ys_page(\"", out);
+        for (size_t i = 0; i < p->page_len; i++) fprintf(out, "\\%03o", (unsigned char)p->page[i]);
+        fprintf(out, "\", &e%d);\n", p->id);
+    }
     emit_block(out, program->commands, 1);
     fputs("    return ys_finish();\n}\n", out);
 }

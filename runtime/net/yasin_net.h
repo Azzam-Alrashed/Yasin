@@ -25,6 +25,8 @@ int yn_send_all(int fd, const void *buf, size_t len, yn_error *err);
 /* يقرأ حتى len بايت؛ يرجع العدد، و٠ عند انتهاء الاتصال. */
 long yn_recv(int fd, void *buf, size_t len, yn_error *err);
 void yn_close(int fd);
+/* العدد بالأرقام العربية ٠–٩، للرسائل. */
+const char *yn_digits(long n, char out[32]);
 
 /* ---- الخطوة ٩: HTTP ---- */
 
@@ -116,10 +118,13 @@ typedef struct yn_server yn_server;
 /* يبدأ الخدمة في الخلفية ويرجع فورًا. الموجِّه لا يتغير بعد البدء،
  * والمعالِج يُستدعى من خيوط مختلفة في وقت واحد. workers ≤ ٠ يعني الافتراضي. */
 yn_server *yn_server_start(const char *host, int port, const yn_router *r, int workers, yn_error *err);
+/* مثله على منفذ فُتح من قبل بـyn_listen؛ يملك الخادم الواصف بعدها. */
+yn_server *yn_server_start_fd(int fd, const yn_router *r, int workers, yn_error *err);
 int yn_server_port(const yn_server *s);
 /* يوقف الاستقبال، وينتظر الزوار الحاليين، ويحرر الخادم. */
 void yn_server_stop(yn_server *s);
 /* يبدأ ولا يرجع إلا عند الخطأ: أبسط طريقة لتشغيل موقع. */
 int yn_serve(const char *host, int port, const yn_router *r, int workers, yn_error *err);
+int yn_serve_fd(int fd, const yn_router *r, int workers, yn_error *err);
 
 #endif

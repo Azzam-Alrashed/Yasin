@@ -3,10 +3,22 @@ CFLAGS ?= -O2 -g
 override CFLAGS += -std=gnu11 -Wall -Wextra
 
 SRC := $(wildcard compiler/src/*.c)
-OBJ := $(SRC:compiler/src/%.c=build/%.o) build/runtime.o
+# الشبكة تُبنى في المترجم للتشغيل المباشر، وتُضمَّن نصًّا في البرامج التي تخدم صفحات.
+NET_LIB := tcp http server static template
+NET_OBJ := $(NET_LIB:%=build/net_%.o)
+OBJ := $(SRC:compiler/src/%.c=build/%.o) build/runtime.o build/web.o build/net_source.o $(NET_OBJ)
 
 build/yasin: $(OBJ)
-	$(CC) $(CFLAGS) -o $@ $(OBJ)
+	$(CC) $(CFLAGS) -pthread -o $@ $(OBJ)
+
+build/net_%.o: runtime/net/%.c runtime/net/yasin_net.h runtime/net/internal.h build/flags
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+build/net_source.c: runtime/net/yasin_net.h runtime/net/internal.h $(NET_LIB:%=runtime/net/%.c) | build
+	{ echo 'const char net_source[] =' && cat $^ | grep -v '^#include "' | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' && echo ';'; } > $@
+
+build/net_source.o: build/net_source.c build/flags
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 build/%.o: compiler/src/%.c compiler/src/yasin.h build/flags
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -14,6 +26,12 @@ build/%.o: compiler/src/%.c compiler/src/yasin.h build/flags
 # بيئة التشغيل نص داخل المترجم، فلا يحتاج إلى ملفات بجانبه.
 build/runtime.c: runtime/yasin_runtime.c | build
 	{ echo 'const char runtime_source[] =' && sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< && echo ';'; } > $@
+
+build/web.c: runtime/yasin_web.c | build
+	{ echo 'const char web_source[] =' && sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< && echo ';'; } > $@
+
+build/web.o: build/web.c build/flags
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 build/runtime.o: build/runtime.c build/flags
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -24,7 +42,7 @@ build:
 test: build/yasin
 	tests/run.sh
 	YASIN_MODE=نفّذ tests/run.sh
-	$(CC) $(CFLAGS) -o build/api tests/api.c $(filter-out build/main.o,$(OBJ)) && build/api
+	$(CC) $(CFLAGS) -pthread -o build/api tests/api.c $(filter-out build/main.o,$(OBJ)) && build/api
 	$(MAKE) net-test
 
 # شبكة ياسين (الخطوات ٨–١١)، مكتبة C مستقلة إلى أن تُعرض في اللغة.

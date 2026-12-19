@@ -120,6 +120,7 @@ static int build(const Program *program, const char *output, bool execute) {
         argv[n++] = "-std=gnu11";
         argv[n++] = execute ? "-O1" : "-O2"; /* التشغيل المباشر يقدّم سرعة الترجمة */
         argv[n++] = "-w";
+        if (program_serves(program)) argv[n++] = "-pthread";
         argv[n++] = "-o";
         argv[n++] = execute ? program_path : (char *)output;
         argv[n++] = c_path;

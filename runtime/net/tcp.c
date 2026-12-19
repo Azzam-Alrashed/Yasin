@@ -18,6 +18,19 @@ void yn_fail(yn_error *err, const char *fmt, ...) {
     va_end(ap);
 }
 
+/* العدد بالأرقام العربية، كما تكتبه ياسين. */
+const char *yn_digits(long n, char out[32]) {
+    char tmp[24];
+    int len = snprintf(tmp, sizeof tmp, "%ld", n), o = 0;
+    for (int i = 0; i < len; i++) {
+        if (tmp[i] == '-') { out[o++] = '-'; continue; }
+        out[o++] = (char)0xD9;
+        out[o++] = (char)(0xA0 + tmp[i] - '0');
+    }
+    out[o] = 0;
+    return out;
+}
+
 static const char *why(int e) {
     switch (e) {
     case EADDRINUSE: return "المنفذ مستعمل";
@@ -44,7 +57,8 @@ static int resolve(const char *host, int port, int passive, struct addrinfo **ou
 int yn_listen(const char *host, int port, yn_error *err) {
     /* كتابة إلى اتصال مقطوع ترجع خطأ ولا توقف البرنامج. */
     signal(SIGPIPE, SIG_IGN);
-    if (port < 0 || port > 65535) { yn_fail(err, "المنفذ %d خارج المدى ٠–٦٥٥٣٥", port); return -1; }
+    char d[32];
+    if (port < 0 || port > 65535) { yn_fail(err, "المنفذ %s خارج المدى ٠–٦٥٥٣٥", yn_digits(port, d)); return -1; }
     struct addrinfo *ai, *p;
     if (resolve(host, port, 1, &ai, err)) return -1;
     int fd = -1, e = 0;
@@ -59,7 +73,7 @@ int yn_listen(const char *host, int port, yn_error *err) {
         fd = -1;
     }
     freeaddrinfo(ai);
-    if (fd < 0) yn_fail(err, "تعذّر فتح المنفذ %d: %s", port, why(e));
+    if (fd < 0) yn_fail(err, "تعذّر فتح المنفذ %s: %s", yn_digits(port, d), why(e));
     return fd;
 }
 
@@ -103,7 +117,8 @@ int yn_connect(const char *host, int port, yn_error *err) {
         fd = -1;
     }
     freeaddrinfo(ai);
-    if (fd < 0) yn_fail(err, "تعذّر الاتصال بـ%s:%d: %s", host, port, why(e));
+    char d[32];
+    if (fd < 0) yn_fail(err, "تعذّر الاتصال بـ%s:%s: %s", host, yn_digits(port, d), why(e));
     return fd;
 }
 

@@ -108,7 +108,7 @@ int read_number_words(const Token *at, Case wanted, int64_t *value);
 
 /* ---- شجرة الإسناد ---- */
 
-typedef enum { TYPE_UNKNOWN, TYPE_NUMBER, TYPE_TEXT, TYPE_LIST, TYPE_RECORD } Type;
+typedef enum { TYPE_UNKNOWN, TYPE_NUMBER, TYPE_TEXT, TYPE_LIST, TYPE_RECORD, TYPE_SERVER } Type;
 
 /* نوع يُستنتج: يُربط بغيره حتى يُعرف. */
 struct Record;
@@ -147,7 +147,9 @@ typedef enum {
     /* «مقروءًا من الملفِّ «…»»: نص أو خطأ */
     E_READ_FILE,
     /* «ناتجَ اجمعْ ٣ و٤»: ناتج إجراء */
-    E_PERFORM
+    E_PERFORM,
+    /* «مفتوحًا على المنفذِ ٨٠٨٠»: خادم أو خطأ */
+    E_OPEN_SERVER
 } ExprKind;
 
 struct Definition;
@@ -213,7 +215,10 @@ typedef struct Definition {
     struct Definition *next;
 } Definition;
 
-typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE, S_APPEND_FILE, S_CALL, S_RETURN } StmtKind;
+typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE, S_APPEND_FILE, S_CALL, S_RETURN,
+    S_SEND,  /* «أرسلْ س [بالحالةِ ن]» في جواب صفحة: الحالة في limit */
+    S_SERVE  /* «استقبلِ الزوارَ على الخادمِ» */
+} StmtKind;
 
 typedef struct Stmt {
     StmtKind kind;
@@ -229,8 +234,10 @@ typedef struct Stmt {
     struct Stmt *next;
 } Stmt;
 
-/* «إذا قيل حيِّ الضيفَ فاكتبْ …» (التصميم ٤-٩). */
+/* «إذا قيل حيِّ الضيفَ فاكتبْ …» (التصميم ٤-٩)، و«إذا طُلبت الصفحةُ «/» فأرسلْ …». */
 typedef struct Procedure {
+    const char *page;     /* مسار الصفحة لمعالج الصفحة، وإلا NULL */
+    size_t page_len;
     Letter verb[MAX_WORD]; /* الفعل بلا حركة آخره */
     int verb_count;
     Symbol *params[2];
@@ -247,12 +254,15 @@ typedef struct Procedure {
 typedef struct {
     Definition *definitions;
     Procedure *procedures;
+    Procedure *pages;
     Stmt *commands;
 } Program;
 
 Program *parse(Token *tokens);
 void print_tree(FILE *out, const Program *program);
 void generate_c(FILE *out, const Program *program);
+/* أيفتح البرنامج خادمًا أو يعرّف صفحة؟ فيحتاج إلى الخيوط عند الربط. */
+bool program_serves(const Program *program);
 /* يشغّل البرنامج مباشرة بلا مترجم C، ويعيد رمز الخروج. */
 int evaluate(FILE *out, const Program *program);
 

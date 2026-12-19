@@ -9,6 +9,8 @@
 #define ERRORS (yasin_errors ? yasin_errors : stderr)
 #include <string.h>
 
+#include "../../runtime/net/yasin_net.h"
+
 typedef struct Value {
     int64_t number;
     const char *text;
@@ -84,6 +86,7 @@ static int64_t arithmetic(ExprKind kind, int64_t a, int64_t b, int line) {
 }
 
 static Value eval(const Expr *e);
+static Value open_server(int64_t port);
 
 /* ---- الملفات: كما في بيئة التشغيل حرفًا بحرف ---- */
 
@@ -280,6 +283,7 @@ static Value eval(const Expr *e) {
         break;
     }
     case E_READ_FILE: v = read_file(eval(e->left)); break;
+    case E_OPEN_SERVER: v = open_server(eval(e->left).number); break;
     case E_PERFORM: v = perform(e->procedure, e->left, e->right); break;
     case E_REASON: {
         Value x = eval(e->left);
@@ -310,6 +314,75 @@ static Value eval(const Expr *e) {
 
 /* كُتب شيء في السطر ولم يُختم بعد. وما يكتبه الإجراء يُختم بنقطة الجملة التي استدعته. */
 static bool line_open;
+
+/* ---- الصفحات: التشغيل المباشر يخدم زائرًا بعد زائر، فالمفسّر بحالة واحدة ---- */
+
+static yn_response *response;
+
+static Value open_server(int64_t port) {
+    yn_error error = {""};
+    /* يُفحص المدى هنا لأن العدد في ياسين أوسع من int. */
+    char digits[32];
+    int fd = port < 0 || port > 65535
+        ? (snprintf(error.reason, sizeof error.reason, "المنفذ %s خارج المدى ٠–٦٥٥٣٥", yn_digits((long)port, digits)), -1)
+        : yn_listen(NULL, (int)port, &error);
+    if (fd >= 0) return (Value){.number = fd};
+    char *reason = strdup(error.reason);
+    if (!reason) fatal("نفدت الذاكرة");
+    return (Value){.failed = true, .text = reason, .len = strlen(reason)};
+}
+
+static void send_text(const Stmt *s) {
+    Value v = eval(s->value);
+    char digits[64];
+    if (type_of(s->value->type) != TYPE_TEXT) {
+        FILE *f = fmemopen(digits, sizeof digits, "w");
+        put_number(f, v.number);
+        v.len = (size_t)ftell(f);
+        fclose(f);
+        v.text = digits;
+    }
+    char *body = realloc(response->body, response->body_len + v.len + 1);
+    if (!body) fatal("نفدت الذاكرة");
+    memcpy(body + response->body_len, v.text, v.len);
+    response->body = body;
+    response->body_len += v.len;
+    body[response->body_len] = 0;
+    if (s->limit) response->status = (int)s->limit->number;
+}
+
+static void on_page(const yn_request *request, yn_response *res, void *page) {
+    (void)request;
+    char base;
+    stack_base = (uintptr_t)&base; /* خيط الخادم غير خيط البرنامج */
+    depth = 0;
+    response = res;
+    yn_respond(res, 200, "text/html; charset=utf-8", "", 0);
+    run_block(((const Procedure *)page)->body);
+    fflush(output);
+    response = NULL;
+}
+
+static const Program *running;
+
+static void serve(int64_t fd, int line) {
+    yn_error error = {""};
+    yn_router *router = yn_router_new();
+    if (!router) fatal("نفدت الذاكرة");
+    for (const Procedure *p = running->pages; p; p = p->next) {
+        char *path = strndup(p->page, p->page_len);
+        if (!path || yn_route(router, "GET", path, on_page, (void *)p, &error)) stop(line, error.reason);
+        free(path);
+    }
+    if (line_open) fputc('\n', output);
+    line_open = false;
+    fflush(output);
+    fputs("يستقبل الخادم الزوار على المنفذ ", ERRORS);
+    put_number(ERRORS, yn_local_port((int)fd, &error));
+    fputc('\n', ERRORS);
+    yn_serve_fd((int)fd, router, 1, &error);
+    stop(line, error.reason);
+}
 
 /* ما يُكتب في جملة واحدة يأتي في سطر واحد. */
 static void run_block(const Stmt *s) {
@@ -367,6 +440,8 @@ static void run_block(const Stmt *s) {
             break;
         case S_CALL: perform(s->procedure, s->value, s->limit); break;
         case S_RETURN: returned = eval(s->value); break;
+        case S_SEND: send_text(s); break;
+        case S_SERVE: serve(eval(s->value).number, s->span.line); break;
         }
         if (s->ends_sentence) {
             if (line_open) fputc('\n', output);
@@ -378,6 +453,7 @@ static void run_block(const Stmt *s) {
 int evaluate(FILE *out, const Program *program) {
     char base;
     output = out;
+    running = program;
     depth = 0;
     line_open = false;
     stack_base = (uintptr_t)&base;

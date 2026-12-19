@@ -18,6 +18,9 @@ static Procedure *procedures;
 static int procedure_count;
 static Procedure *current_procedure; /* الإجراء الذي يُقرأ جسمه */
 static Procedure *verb_procedure;    /* الإجراء الذي وجده verb_at آخر مرة */
+static Procedure *pages;             /* «إذا طُلبت الصفحةُ «…» فـ…» */
+static int page_count;
+static Procedure *current_page;      /* الصفحة التي يُقرأ جوابها */
 
 /* ما قد يكون خطأً لا يُستعمل حتى يُفحص (التصميم ٦-٢). ويجوز في موضعين فقط:
  * قيمة «ليكن»، واسم «كان» قبل «خطأً». */
@@ -33,7 +36,8 @@ typedef struct Narrowed {
 static Narrowed *narrowed;
 
 static TypeVar NUMBER = {.type = TYPE_NUMBER}, TEXT = {.type = TYPE_TEXT};
-static TypeVar WRITABLE; /* للضمير بعد «اكتبْ»: عدد أو نص، لا قائمة ولا سجل */
+static TypeVar WRITABLE;
+static TypeVar SERVER = {.type = TYPE_SERVER}; /* للضمير بعد «اكتبْ»: عدد أو نص، لا قائمة ولا سجل */
 
 static TypeVar *root(TypeVar *t) {
     while (t->link) t = t->link;
@@ -71,6 +75,7 @@ static const char *type_name(TypeVar *t) {
     case TYPE_TEXT: return "نص";
     case TYPE_LIST: return "قائمة";
     case TYPE_RECORD: return "سجل";
+    case TYPE_SERVER: return "خادم";
     default: return "قيمة";
     }
 }
@@ -188,6 +193,7 @@ static bool is_reserved(const Token *t) {
         "مضروبا", "مضروبة", "موصولا", "موصولة", "ملحقا", "ملحقة", "خالية", "به", "بها", "مضافا", "مضافة", "مطروحا", "مطروحة",
         "إن", "إذا", "وإلا", "إلا", "كان", "كانت", "لكل", "ما", "دام", "دامت", "من", "إلى", "هو", "هي", "أو", "غير", "لا",
         "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي", "خطأ", "مقروءا", "مقروءة", "أضف", "قيل", "أرجع",
+        "أرسل", "استقبل", "مفتوحا", "مفتوحة", "طلبت",
     };
     for (size_t i = 0; i < sizeof words / sizeof *words; i++)
         if (word_is(t, 0, words[i])) return true;
@@ -1227,7 +1233,7 @@ static bool verb_at(const Token *t, int skip, StmtKind *kind, bool *feminine) {
         {"اكْتُبْ", S_WRITE, false}, {"اكْتُبْه", S_WRITE, false}, {"اكْتُبْهَا", S_WRITE, false},
         {"ليَكُنْ", S_LET, false}, {"لتَكُنْ", S_LET, true},
         {"زِدْ", S_INCREASE, false}, {"أَنْقِصْ", S_DECREASE, false}, {"أَضِفْ", S_APPEND_FILE, false},
-        {"أَرْجِعْ", S_RETURN, false},
+        {"أَرْجِعْ", S_RETURN, false}, {"أَرْسِلْ", S_SEND, false}, {"اسْتَقْبِلْ", S_SERVE, false},
     };
     for (size_t i = 0; i < sizeof verbs / sizeof *verbs; i++)
         if (word_is(t, skip, verbs[i].form)) {
@@ -1322,6 +1328,39 @@ static Stmt *parse_command(StmtKind kind, bool feminine) {
             fail(s->value->span, MUHAL, "«أرجِعْ» في الإجراء الواحد بنوع واحد، وهذا %s", type_name(s->value->type));
         return s;
     }
+    if (kind == S_SEND) { /* «أرسلْ «أهلًا» بالحالةِ ٤٠٤» */
+        if (!current_page)
+            fail(tok->span, MUHAL, "«أرسلْ» لا تكون إلا في جواب صفحة، مثل: إذا طُلبت الصفحةُ «/» فأرسلْ «أهلًا».");
+        check_jussive(tok);
+        tok++;
+        s->value = parse_expr(NASB);
+        Type t = type_of(s->value->type);
+        if (t != TYPE_TEXT && t != TYPE_NUMBER)
+            fail(s->value->span, MUHAL, "يُرسل النص أو العدد، وهذا %s", type_name(s->value->type));
+        if (at_word("بِالحَالَة")) {
+            check_ending(tok, JARR, DEFINITE, false);
+            tok++;
+            s->limit = parse_primary(JARR);
+            if (s->limit->kind != E_NUMBER || s->limit->number < 100 || s->limit->number > 599)
+                fail(s->limit->span, MUHAL, "حالة الرد عدد مكتوب بين ١٠٠ و٥٩٩، مثل «بالحالةِ ٤٠٤»");
+        }
+        return s;
+    }
+    if (kind == S_SERVE) { /* «استقبلِ الزوارَ على الخادمِ» */
+        if (current_procedure || current_page)
+            fail(tok->span, MUHAL, "«استقبلْ» لا تكون في إجراء ولا في صفحة، فاكتبها في البرنامج نفسه");
+        check_jussive(tok);
+        tok++;
+        if (!at_word("الزُّوَّار")) unexpected("«الزوارَ»، مثل: استقبلِ الزوارَ على الخادمِ.");
+        check_ending(tok, NASB, DEFINITE, false);
+        tok++;
+        if (!at_word("عَلَى")) unexpected("«على» والخادم، مثل: استقبلِ الزوارَ على الخادمِ.");
+        tok++;
+        s->value = parse_primary(JARR);
+        if (!unify(s->value->type, &SERVER))
+            fail(s->value->span, MUHAL, "يُستقبل الزوار على خادم، مثل «ليكنِ الخادمُ مفتوحًا على المنفذِ ٨٠٨٠.»، وهذا %s", type_name(s->value->type));
+        return s;
+    }
     Token stem;
     Suffix object = kind == S_WRITE ? suffix_of(tok, &stem) : NO_SUFFIX;
     if (object) { /* «اكتبْه»: المفعول ضمير متصل */
@@ -1335,6 +1374,8 @@ static Stmt *parse_command(StmtKind kind, bool feminine) {
     tok++;
     if (kind == S_WRITE || kind == S_APPEND_FILE) {
         s->value = parse_expr(NASB);
+        if (type_of(s->value->type) == TYPE_SERVER)
+            fail(s->value->span, MUHAL, "الخادم لا يُكتب، فاكتبْ ما شئت عنه نصًّا");
         if (type_of(s->value->type) == TYPE_LIST || type_of(s->value->type) == TYPE_RECORD)
             fail(s->value->span, MUHAL, type_of(s->value->type) == TYPE_LIST ? "لا تُكتب القائمة كلها مرة واحدة بعدُ، فاكتب عناصرها واحدًا واحدًا" : "لا يُكتب السجل كله مرة واحدة بعدُ، فاكتب عناصره واحدًا واحدًا");
         if (kind == S_APPEND_FILE) s->file = parse_file("إِلَى");
@@ -1366,6 +1407,24 @@ static Stmt *parse_command(StmtKind kind, bool feminine) {
             check_ending(tok, NASB, INDEFINITE, read_masculine);
             tok++;
             e->left = parse_file("مِنْ");
+            e->may_fail = true;
+            e->span.end = tok[-1].span.end;
+            s->value = e;
+        } else if (word_is(tok, 0, "مَفْتُوحًا") || word_is(tok, 0, "مَفْتُوحَة")) { /* «ليكنِ الخادمُ مفتوحًا على المنفذِ ٨٠٨٠» */
+            bool masculine = word_is(tok, 0, "مَفْتُوحًا");
+            bool her = feminine || (name.definite && name.letters[name.count - 1].cp == TA_MARBUTA);
+            if (masculine == her)
+                fail(tok->span, QABIH, "«%.*s» لا توافق «%.*s»، فاكتبْ «%s»", WORD(tok), WORD(named), her ? "مفتوحةً" : "مفتوحًا");
+            Expr *e = new_expr(E_OPEN_SERVER, &SERVER, tok->span);
+            check_ending(tok, NASB, INDEFINITE, masculine);
+            tok++;
+            if (!at_word("عَلَى")) unexpected("«على المنفذِ» ورقمه، مثل «مفتوحًا على المنفذِ ٨٠٨٠»");
+            tok++;
+            if (!at_word("المَنْفَذ")) unexpected("«المنفذِ» ورقمه، مثل «المنفذِ ٨٠٨٠»");
+            check_ending(tok, JARR, DEFINITE, false);
+            tok++;
+            e->left = parse_primary(JARR);
+            need_number(e->left);
             e->may_fail = true;
             e->span.end = tok[-1].span.end;
             s->value = e;
@@ -1963,6 +2022,54 @@ static void parse_procedure_body(Procedure *p) {
     symbols = NULL;
 }
 
+/* ---- الصفحات: «إذا طُلبت الصفحةُ «/» فأرسلْ …» ---- */
+
+static bool page_head_at(const Token *t) { return word_is(t, 0, "إِذَا") && word_is(t + 1, 0, "طُلِبَت"); }
+
+static Procedure *parse_page_head(void) {
+    Procedure *p = allocate(sizeof *p);
+    p->start = tok;
+    tok += 2;
+    if (!at_word("الصَّفْحَة")) unexpected("«الصفحةُ» ومسارها، مثل: إذا طُلبت الصفحةُ «/» فأرسلْ «أهلًا».");
+    check_ending(tok, RAF, DEFINITE, false);
+    tok++;
+    if (tok->kind != T_STRING) unexpected("مسار الصفحة بين « و»، مثل «/» أو «/عن»");
+    const char *path = tok->string;
+    size_t len = tok->string_len;
+    if (!len || path[0] != '/')
+        fail(tok->span, MUHAL, "مسار الصفحة يبدأ بـ«/»، مثل «/عن»");
+    for (size_t i = 0; i < len; i++)
+        if (path[i] == '?' || path[i] == '#' || path[i] == ' ' || path[i] == ':' || path[i] == '*' || path[i] == '%' || !path[i])
+            fail(tok->span, MUHAL, "مسار الصفحة لا يحوي «%c»، فاكتبه كما يظهر في العنوان، مثل «/مقالات/الأولى»", path[i] ? path[i] : '0');
+    for (const Procedure *q = pages; q; q = q->next)
+        if (q->page_len == len && !memcmp(q->page, path, len))
+            fail(tok->span, MUHAL, "الصفحة «%.*s» عُرّفت من قبل", (int)len, path);
+    if (tok->span.file->unit != main_unit)
+        fail(tok->span, MUHAL, "الصفحات تُعرّف في الملف الذي يُشغَّل، لا في ملف مستعمَل");
+    p->page = path;
+    p->page_len = len;
+    tok++;
+    if (!has_prefix(tok, FA)) unexpected("جواب الصفحة مقرونًا بالفاء، مثل «فأرسلْ»");
+    p->body_start = tok;
+    while (tok->kind != T_PERIOD && tok->kind != T_END) tok++;
+    if (tok->kind == T_END) fail(tok->span, QABIH, "لم تُختم الجملة الأخيرة بنقطة");
+    p->end = ++tok;
+    p->id = ++page_count;
+    return p;
+}
+
+/* الجواب جملة واحدة كجسم الإجراء، ولا يرى أسماء البرنامج: الزوار يُخدمون معًا. */
+static void parse_page_body(Procedure *p) {
+    tok = (Token *)p->body_start;
+    symbols = NULL;
+    current_page = p;
+    p->body = parse_commands(1, false);
+    current_page = NULL;
+    for (Stmt *s = p->body; s; s = s->next) s->ends_sentence = s->next == NULL;
+    collect_locals(p);
+    symbols = NULL;
+}
+
 /* أسماء نكرة بينها الواو إلى النقطة: «اسمٌ وعمرٌ.» */
 static bool fields_follow(const Token *t) {
     for (bool first = true;; first = false, t++) {
@@ -2024,12 +2131,20 @@ Program *parse(Token *tokens) {
     records = NULL;
     procedures = current_procedure = NULL;
     procedure_count = 0;
+    pages = current_page = NULL;
+    page_count = 0;
     Record **record_tail = &records;
     Program *program = allocate(sizeof *program);
     Definition **tail = &program->definitions;
     /* الإجراءات أولًا، لأن أفعالها تفرّق الأمر من التعريف في كل جملة. */
-    Procedure **procedure_tail = &program->procedures;
+    Procedure **procedure_tail = &program->procedures, **page_tail = &program->pages;
     for (tok = tokens; tok->kind != T_END;) {
+        if (page_head_at(tok)) {
+            *page_tail = parse_page_head();
+            if (!pages) pages = *page_tail;
+            page_tail = &(*page_tail)->next;
+            continue;
+        }
         if (procedure_head_at(tok)) {
             *procedure_tail = parse_procedure_head();
             if (!procedures) procedures = *procedure_tail;
@@ -2039,8 +2154,13 @@ Program *parse(Token *tokens) {
         while (tok->kind != T_PERIOD && tok->kind != T_END) tok++;
         if (tok->kind == T_PERIOD) tok++;
     }
-    const Procedure *next_procedure = program->procedures;
+    const Procedure *next_procedure = program->procedures, *next_page = program->pages;
     for (tok = tokens; tok->kind != T_END;) {
+        if (next_page && tok == next_page->start) {
+            tok = (Token *)next_page->end;
+            next_page = next_page->next;
+            continue;
+        }
         if (next_procedure && tok == next_procedure->start) {
             tok = (Token *)next_procedure->end;
             next_procedure = next_procedure->next;
@@ -2070,13 +2190,20 @@ Program *parse(Token *tokens) {
     for (Definition *d = program->definitions; d; d = d->next) parse_body(d);
     in_definition = false;
     for (Procedure *p = program->procedures; p; p = p->next) parse_procedure_body(p);
+    for (Procedure *p = program->pages; p; p = p->next) parse_page_body(p);
     next_procedure = program->procedures;
+    next_page = program->pages;
     symbols = NULL;
     pair = NULL;
     tok = tokens;
     Stmt **commands = &program->commands;
     const Definition *next = program->definitions;
     while (tok->kind != T_END) {
+        if (next_page && tok == next_page->start) {
+            tok = (Token *)next_page->end;
+            next_page = next_page->next;
+            continue;
+        }
         if (next_procedure && tok == next_procedure->start) {
             tok = (Token *)next_procedure->end;
             next_procedure = next_procedure->next;
@@ -2121,7 +2248,7 @@ static void print_expr(FILE *out, const Expr *e) {
         [E_FIRST] = "أول", [E_REST] = "باقي", [E_APPEND] = "ألحق", [E_COUNT] = "عدد عناصر",
         [E_GREATER] = "أكبر", [E_LESS] = "أصغر", [E_AT_LEAST] = "لا يقل", [E_AT_MOST] = "لا يزيد",
         [E_EQUAL] = "يساوي", [E_NOT_EQUAL] = "لا يساوي", [E_IS_NOT] = "ليس",
-        [E_ERROR] = "خطأ", [E_REASON] = "سبب", [E_READ_FILE] = "اقرأ", [E_PERFORM] = "ناتج",
+        [E_ERROR] = "خطأ", [E_REASON] = "سبب", [E_READ_FILE] = "اقرأ", [E_PERFORM] = "ناتج", [E_OPEN_SERVER] = "افتح",
     };
     switch (e->kind) {
     case E_NUMBER: fprintf(out, "%lld", (long long)e->number); return;
@@ -2156,7 +2283,7 @@ static void print_expr(FILE *out, const Expr *e) {
 }
 
 static void print_commands(FILE *out, const Stmt *s, int depth) {
-    static const char *const names[] = {"اكتب", "أعلن", "زد", "أنقص", [S_APPEND_FILE] = "أضف", [S_RETURN] = "أرجع"};
+    static const char *const names[] = {"اكتب", "أعلن", "زد", "أنقص", [S_APPEND_FILE] = "أضف", [S_RETURN] = "أرجع", [S_SEND] = "أرسل", [S_SERVE] = "استقبل"};
     for (; s; s = s->next) {
         for (int i = 0; i < depth; i++) fputs("  ", out);
         if (s->kind == S_IF) {
@@ -2204,6 +2331,7 @@ static void print_commands(FILE *out, const Stmt *s, int depth) {
         }
         if (s->name) fprintf(out, "%s#%d ", symbol_text(s->name), s->name->id);
         print_expr(out, s->value);
+        if (s->kind == S_SEND && s->limit) { fputc(' ', out); print_expr(out, s->limit); }
         fputs(s->ends_sentence ? ").\n" : ")\n", out);
     }
 }
@@ -2214,6 +2342,13 @@ void print_tree(FILE *out, const Program *program) {
         for (int i = 0; i < p->param_count; i++)
             fprintf(out, "%s%s#%d", i ? " " : "", symbol_text(p->params[i]), p->params[i]->id);
         fputs(")\n", out);
+        print_commands(out, p->body, 1);
+        fputs(").\n", out);
+    }
+    for (const Procedure *p = program->pages; p; p = p->next) {
+        fputs("(صفحة «", out);
+        fwrite(p->page, 1, p->page_len, out);
+        fputs("»\n", out);
         print_commands(out, p->body, 1);
         fputs(").\n", out);
     }
