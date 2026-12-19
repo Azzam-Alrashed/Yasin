@@ -24,8 +24,11 @@ static Value *new_values(size_t n) {
 static Value *values; /* قيمة كل اسم، برقمه */
 static int capacity;
 static int depth;
+static uintptr_t stack_base; /* موضع المكدس عند بدء التشغيل */
 
-enum { MAX_DEPTH = 10000 };
+/* يُوقَف الاستدعاء العميق بعدد مرّاته أو بما أخذه من المكدس، أيهما أسبق:
+ * حجم الإطار يختلف بين المترجمات، فالعدد وحده قد يملأ المكدس على لينكس. */
+enum { MAX_DEPTH = 10000, MAX_STACK = 4 << 20 };
 
 static Value *slot(const Symbol *s) {
     if (s->id >= capacity) {
@@ -84,7 +87,9 @@ static Value call(const Definition *d, const Expr *a, const Expr *b) {
     Value given[2] = {0}, saved[2];
     if (a) given[0] = eval(a);
     if (b) given[1] = eval(b);
-    if (++depth > MAX_DEPTH) {
+    char here;
+    uintptr_t now = (uintptr_t)&here;
+    if (++depth > MAX_DEPTH || (stack_base > now ? stack_base - now : now - stack_base) > MAX_STACK) {
         fflush(output);
         fputs("\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل تعريفًا يستدعي نفسه بلا نهاية\n", ERRORS);
         yasin_give_up();
@@ -243,8 +248,10 @@ static void run_block(const Stmt *s) {
 }
 
 int evaluate(FILE *out, const Program *program) {
+    char base;
     output = out;
     depth = 0;
+    stack_base = (uintptr_t)&base;
     if (values) memset(values, 0, sizeof *values * (size_t)capacity);
     run_block(program->commands);
     if (fflush(out) == 0 && !ferror(out)) return 0;
