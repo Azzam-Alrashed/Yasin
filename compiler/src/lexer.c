@@ -59,11 +59,13 @@ typedef struct {
     int line;
 } Cursor;
 
+static const Source *file; /* نسخة ثابتة من الملف، تشير إليها مواضع كلماته */
+
 static uint32_t peek(const Cursor *c, int *size) {
     uint32_t cp = 0;
     if (c->pos >= source.len) { *size = 0; return 0; }
     *size = decode_utf8(source.text + c->pos, source.len - c->pos, &cp);
-    Span at = {c->pos, c->pos + 1, c->line};
+    Span at = {c->pos, c->pos + 1, c->line, file};
     if (*size == 0) fail(at, QABIH, "ترميز الملف ليس UTF-8 صحيحًا");
     at.end = c->pos + (size_t)*size;
     if (is_bidi_control(cp))
@@ -74,7 +76,7 @@ static uint32_t peek(const Cursor *c, int *size) {
 }
 
 static Span span_from(size_t start, const Cursor *c) {
-    return (Span){start, c->pos, c->line};
+    return (Span){start, c->pos, c->line, file};
 }
 
 static void lex_word(Cursor *c, Token *t) {
@@ -194,6 +196,9 @@ static void lex_string(Cursor *c, Token *t) {
 Token *lex(void) {
     size_t capacity = 64, count = 0;
     Token *tokens = allocate(sizeof(Token) * capacity);
+    Source *copy = allocate(sizeof *copy);
+    *copy = source;
+    file = copy;
     Cursor c = {0, 1};
     if (source.len >= 3 && memcmp(source.text, "\xEF\xBB\xBF", 3) == 0) c.pos = 3;
     for (;;) {

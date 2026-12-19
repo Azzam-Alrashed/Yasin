@@ -26,6 +26,16 @@ static const char *member(TypeVar *t) {
 
 static void emit_expr(FILE *out, const Expr *e);
 
+/* نوع الاسم في C: ما قد يكون خطأً يُحمل في ys_result. */
+static const char *symbol_type(const Symbol *s) { return s->fallible ? "ys_result" : c_type(s->type); }
+
+/* الأسماء الخفية لما فُحص بـ«إن كان … خطأً»، تُعلن قبل الشرط في سطره. */
+static void declare_checks(FILE *out, const Branch *b) {
+    for (; b; b = b->next)
+        if (b->condition && b->condition->kind == E_IS_ERROR && b->condition->name)
+            fprintf(out, "ys_result n%d; ", b->condition->name->id);
+}
+
 static void emit_call(FILE *out, const char *name, const Expr *a, const Expr *b, int line) {
     fprintf(out, "%s(", name);
     emit_expr(out, a);
@@ -52,7 +62,38 @@ static void emit_expr(FILE *out, const Expr *e) {
         }
         fprintf(out, "\", %zu})", e->text_len);
         break;
-    case E_NAME: fprintf(out, "n%d", e->name->id); break;
+    case E_NAME:
+        fprintf(out, "n%d", e->name->id);
+        if (e->unwrap) fprintf(out, ".value.%s", member(e->type));
+        break;
+    case E_ERROR:
+        fputs("((ys_result){.failed = true, .reason = ", out);
+        emit_expr(out, e->left);
+        fputs("})", out);
+        break;
+    case E_IS_ERROR:
+        if (!e->left->may_fail) { fputs("false", out); break; }
+        if (e->name) fprintf(out, "(n%d = ", e->name->id);
+        else fputc('(', out);
+        emit_expr(out, e->left);
+        fputs(").failed", out);
+        break;
+    case E_PERFORM:
+        fprintf(out, "p%d(", e->procedure->id);
+        if (e->left) emit_expr(out, e->left);
+        if (e->right) { fputs(", ", out); emit_expr(out, e->right); }
+        fputc(')', out);
+        break;
+    case E_READ_FILE:
+        fputs("ys_read_file(", out);
+        emit_expr(out, e->left);
+        fputc(')', out);
+        break;
+    case E_REASON:
+        fputc('(', out);
+        emit_expr(out, e->left);
+        fputs(").reason", out);
+        break;
     case E_MULTIPLY: case E_ADD: case E_SUBTRACT: case E_REMAINDER:
         emit_call(out, calls[e->kind], e->left, e->right, e->span.line);
         break;
@@ -154,18 +195,29 @@ static void indent(FILE *out, int depth) {
 
 /* ما يُكتب في جملة واحدة يأتي في سطر واحد، فلكل فرع سطره. */
 static void emit_block(FILE *out, const Stmt *s, int depth) {
-    bool wrote = false;
+    bool wrote = false, called = false;
     for (; s; s = s->next) {
         indent(out, depth);
         switch (s->kind) {
-        case S_WRITE:
+        case S_WRITE: case S_APPEND_FILE:
+            if (s->file) {
+                fputs("ys_write_file(", out);
+                emit_expr(out, s->file);
+                fputs(", ", out);
+                if (type_of(s->value->type) != TYPE_TEXT) fputs("ys_number_text(", out);
+                emit_expr(out, s->value);
+                if (type_of(s->value->type) != TYPE_TEXT) fputc(')', out);
+                fprintf(out, ", %s, %d);\n", s->kind == S_APPEND_FILE ? "true" : "false", s->span.line);
+                break;
+            }
             fputs(type_of(s->value->type) == TYPE_TEXT ? "ys_write_text(" : "ys_write_number(", out);
             emit_expr(out, s->value);
             fputs(");\n", out);
             wrote = true;
             break;
         case S_LET:
-            fprintf(out, "%s n%d = ", c_type(s->value->type), s->name->id);
+            called |= s->value->kind == E_PERFORM; /* قد يكتب الإجراء */
+            fprintf(out, "%s n%d = ", symbol_type(s->name), s->name->id);
             emit_expr(out, s->value);
             fprintf(out, ";\n");
             indent(out, depth);
@@ -177,6 +229,7 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
             fprintf(out, ", %d);\n", s->span.line);
             break;
         case S_IF:
+            declare_checks(out, s->branches);
             for (const Branch *b = s->branches; b; b = b->next) {
                 if (b->condition) {
                     fputs(b == s->branches ? "if (" : " else if (", out);
@@ -219,6 +272,18 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
             indent(out, depth);
             fputs("}\n", out);
             break;
+        case S_CALL:
+            fprintf(out, "p%d(", s->procedure->id);
+            if (s->value) emit_expr(out, s->value);
+            if (s->limit) { fputs(", ", out); emit_expr(out, s->limit); }
+            fputs(");\n", out);
+            called = true;
+            break;
+        case S_RETURN:
+            fputs("return ", out);
+            emit_expr(out, s->value);
+            fputs(";\n", out);
+            break;
         case S_WHILE:
             fputs("while (", out);
             emit_expr(out, s->value);
@@ -230,13 +295,22 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
         }
         if (s->ends_sentence) {
             if (wrote) { indent(out, depth); fputs("ys_end_line();\n", out); }
-            wrote = false;
+            else if (called) { indent(out, depth); fputs("ys_end_sentence();\n", out); }
+            wrote = called = false;
         }
     }
 }
 
+static void emit_procedure_signature(FILE *out, const Procedure *p) {
+    fprintf(out, "static %s p%d(", p->result ? c_type(p->result) : "void", p->id);
+    for (int i = 0; i < p->param_count; i++)
+        fprintf(out, "%s%s n%d", i ? ", " : "", c_type(p->params[i]->type), p->params[i]->id);
+    if (!p->param_count) fputs("void", out);
+    fputc(')', out);
+}
+
 static void emit_signature(FILE *out, const Definition *d) {
-    fprintf(out, "static %s d%d(", d->kind == D_ADJECTIVE ? "bool" : c_type(d->type), d->id);
+    fprintf(out, "static %s d%d(", d->kind == D_ADJECTIVE ? "bool" : d->fallible ? "ys_result" : c_type(d->type), d->id);
     for (int i = 0; i < d->param_count; i++)
         fprintf(out, "%s%s n%d", i ? ", " : "", c_type(d->params[i]->type), d->params[i]->id);
     fputc(')', out);
@@ -251,6 +325,9 @@ void generate_c(FILE *out, const Program *program) {
     for (const Definition *d = program->definitions; d; d = d->next) {
         emit_signature(out, d);
         fputs(" {\n", out);
+        fputs("    ", out);
+        declare_checks(out, d->branches);
+        fputc('\n', out);
         for (const Branch *b = d->branches; b; b = b->next) {
             if (d->kind == D_ADJECTIVE) {
                 fputs("    return ", out);
@@ -264,13 +341,42 @@ void generate_c(FILE *out, const Program *program) {
                 fputs(") ", out);
             } else fputs("    ", out);
             fputs("return ", out);
-            emit_expr(out, b->value);
+            if (d->fallible && b->value->kind != E_ERROR) { /* قيمة سليمة من تعريف قد يخطئ */
+                fprintf(out, "(ys_result){.value = {.%s = ", member(b->value->type));
+                emit_expr(out, b->value);
+                fputs("}}", out);
+            } else emit_expr(out, b->value);
             fputs(";\n", out);
         }
         fputs("}\n", out);
     }
+    for (const Procedure *p = program->procedures; p; p = p->next) {
+        emit_procedure_signature(out, p);
+        fputs(";\n", out);
+    }
+    for (const Procedure *p = program->procedures; p; p = p->next) {
+        emit_procedure_signature(out, p);
+        fputs(" {\n    ys_enter();\n", out);
+        /* «أرجِعْ» آخر الجسم، فيُنقص العمق قبلها */
+        const Stmt *last = p->body;
+        while (last->next) last = last->next;
+        if (last->kind == S_RETURN) {
+            for (const Stmt *s = p->body; s != last; s = s->next) {
+                Stmt one = *s;
+                one.next = NULL;
+                emit_block(out, &one, 1);
+            }
+            fprintf(out, "    %s ys_value = ", c_type(p->result));
+            emit_expr(out, last->value);
+            fputs(";\n    ys_depth--;\n    return ys_value;\n", out);
+        } else {
+            emit_block(out, p->body, 1);
+            fputs("    ys_depth--;\n", out);
+        }
+        fputs("}\n", out);
+    }
     fputs("\nint main(void) {\n", out);
-    if (program->definitions) fputs("    ys_guard_stack();\n", out);
+    if (program->definitions || program->procedures) fputs("    ys_guard_stack();\n", out);
     emit_block(out, program->commands, 1);
     fputs("    return ys_finish();\n}\n", out);
 }

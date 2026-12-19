@@ -2,7 +2,9 @@
  * يكتب ما يكتبه البرنامج المولَّد من codegen.c حرفًا بحرف. */
 #include "yasin.h"
 
+#include <errno.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 
 #define ERRORS (yasin_errors ? yasin_errors : stderr)
 #include <string.h>
@@ -13,6 +15,7 @@ typedef struct Value {
     size_t len;
     struct Value *items; /* عناصر القائمة أو حقول السجل */
     size_t count;
+    bool failed; /* خطأ، وسببه في text */
 } Value;
 
 static Value *new_values(size_t n) {
@@ -82,6 +85,74 @@ static int64_t arithmetic(ExprKind kind, int64_t a, int64_t b, int line) {
 
 static Value eval(const Expr *e);
 
+/* ---- الملفات: كما في بيئة التشغيل حرفًا بحرف ---- */
+
+static Value file_message(const char *format, Value path) {
+    size_t n = strlen(format) + path.len + 1;
+    char *bytes = malloc(n);
+    if (!bytes) fatal("نفدت الذاكرة");
+    snprintf(bytes, n, format, (int)path.len, path.text);
+    return (Value){.text = bytes, .len = strlen(bytes)};
+}
+
+static char *path_of(Value path) {
+    if (memchr(path.text, 0, path.len)) return NULL;
+    char *name = malloc(path.len + 1);
+    if (!name) fatal("نفدت الذاكرة");
+    memcpy(name, path.text, path.len);
+    name[path.len] = 0;
+    return name;
+}
+
+static Value read_file(Value path) {
+    const char *problem = NULL;
+    char *name = path_of(path), *bytes = NULL;
+    size_t len = 0, capacity = 4096, got;
+    struct stat info;
+    FILE *f = name ? fopen(name, "rb") : NULL;
+    if (!f) problem = name && errno == EACCES ? "لا إذن بقراءة الملف «%.*s»" : name && errno != ENOENT ? "تعذّر فتح الملف «%.*s»" : "الملف «%.*s» غير موجود";
+    else if (fstat(fileno(f), &info) == 0 && S_ISDIR(info.st_mode)) problem = "«%.*s» مجلد لا ملف";
+    else {
+        bytes = malloc(capacity);
+        while (bytes && (got = fread(bytes + len, 1, capacity - len, f)) > 0)
+            if ((len += got) == capacity) bytes = realloc(bytes, capacity *= 2);
+        if (!bytes) fatal("نفدت الذاكرة");
+        if (ferror(f)) problem = "تعذّرت قراءة الملف «%.*s»";
+        else
+            for (size_t i = 0; i < len && !problem;) {
+                uint32_t cp;
+                int n = decode_utf8(bytes + i, len - i, &cp);
+                if (!n) problem = "الملف «%.*s» ليس نصًّا بترميز UTF-8";
+                i += (size_t)(n ? n : 1);
+            }
+    }
+    if (f) fclose(f);
+    free(name);
+    if (problem) {
+        Value v = file_message(problem, path);
+        v.failed = true;
+        return v;
+    }
+    return (Value){.text = bytes, .len = len};
+}
+
+static void write_file(Value path, Value text, bool append, int line) {
+    char *name = path_of(path);
+    FILE *f = name ? fopen(name, append ? "ab" : "wb") : NULL;
+    const char *problem = NULL;
+    if (!f) problem = !name ? "تعذّرت الكتابة في الملف «%.*s»: اسمه لا يصلح"
+                    : errno == ENOENT ? "تعذّرت الكتابة في الملف «%.*s»: المجلد غير موجود"
+                    : errno == EACCES ? "تعذّرت الكتابة في الملف «%.*s»: لا إذن بالكتابة فيه"
+                    : errno == EISDIR ? "تعذّرت الكتابة في الملف «%.*s»: هذا مجلد لا ملف"
+                    : "تعذّرت الكتابة في الملف «%.*s»";
+    else {
+        bool ok = fwrite(text.text, 1, text.len, f) == text.len;
+        if (fclose(f) != 0 || !ok) problem = "تعذّرت الكتابة في الملف «%.*s»";
+    }
+    free(name);
+    if (problem) stop(line, file_message(problem, path).text);
+}
+
 /* يستدعي تعريفًا: يضع المعطيات في أسمائها، ثم يعيد ما كان فيها بعده. */
 static Value call(const Definition *d, const Expr *a, const Expr *b) {
     Value given[2] = {0}, saved[2];
@@ -104,6 +175,31 @@ static Value call(const Definition *d, const Expr *a, const Expr *b) {
         if (!br->condition || eval(br->condition).number) { result = eval(br->value); break; }
     }
     for (int i = 0; i < d->param_count; i++) *slot(d->params[i]) = saved[i];
+    depth--;
+    return result;
+}
+
+static void run_block(const Stmt *s);
+static Value returned; /* ما أرجعه الإجراء بـ«أرجِعْ» */
+
+/* يستدعي إجراءً: يحفظ أسماءه ليعود إليها إن استدعى نفسه. */
+static Value perform(const Procedure *p, const Expr *a, const Expr *b) {
+    Value given[2] = {0};
+    if (a) given[0] = eval(a);
+    if (b) given[1] = eval(b);
+    if (++depth > MAX_DEPTH) {
+        fflush(output);
+        fputs("\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل إجراءً يستدعي نفسه بلا نهاية\n", ERRORS);
+        yasin_give_up();
+    }
+    Value *saved = new_values((size_t)p->local_count);
+    for (int i = 0; i < p->local_count; i++) saved[i] = *slot(p->locals[i]);
+    for (int i = 0; i < p->param_count; i++) *slot(p->params[i]) = given[i];
+    returned = (Value){0};
+    run_block(p->body);
+    Value result = returned;
+    for (int i = 0; i < p->local_count; i++) *slot(p->locals[i]) = saved[i];
+    free(saved);
     depth--;
     return result;
 }
@@ -176,6 +272,21 @@ static Value eval(const Expr *e) {
     case E_NEGATE: v.number = arithmetic(E_SUBTRACT, 0, eval(e->left).number, e->span.line); break;
     case E_CALL: case E_IS: v = call(e->definition, e->left, e->right); break;
     case E_IS_NOT: v.number = !call(e->definition, e->left, NULL).number; break;
+    case E_ERROR: v = eval(e->left); v.failed = true; break;
+    case E_IS_ERROR: {
+        Value x = eval(e->left);
+        if (e->name) *slot(e->name) = x;
+        v.number = x.failed;
+        break;
+    }
+    case E_READ_FILE: v = read_file(eval(e->left)); break;
+    case E_PERFORM: v = perform(e->procedure, e->left, e->right); break;
+    case E_REASON: {
+        Value x = eval(e->left);
+        v.text = x.text;
+        v.len = x.len;
+        break;
+    }
     case E_EQUAL: case E_NOT_EQUAL: {
         Value a = eval(e->left), b = eval(e->right);
         bool same = type_of(e->left->type) == TYPE_TEXT
@@ -197,16 +308,31 @@ static Value eval(const Expr *e) {
     return v;
 }
 
+/* كُتب شيء في السطر ولم يُختم بعد. وما يكتبه الإجراء يُختم بنقطة الجملة التي استدعته. */
+static bool line_open;
+
 /* ما يُكتب في جملة واحدة يأتي في سطر واحد. */
 static void run_block(const Stmt *s) {
-    bool wrote = false;
+
     for (; s; s = s->next) {
         switch (s->kind) {
-        case S_WRITE: {
+        case S_WRITE: case S_APPEND_FILE: {
             Value v = eval(s->value);
+            if (s->file) {
+                if (type_of(s->value->type) != TYPE_TEXT) {
+                    char *digits = NULL;
+                    size_t len = 0;
+                    FILE *f = open_memstream(&digits, &len);
+                    put_number(f, v.number);
+                    fclose(f);
+                    v = (Value){.text = digits, .len = len};
+                }
+                write_file(eval(s->file), v, s->kind == S_APPEND_FILE, s->span.line);
+                break;
+            }
             if (type_of(s->value->type) == TYPE_TEXT) fwrite(v.text, 1, v.len, output);
             else put_number(output, v.number);
-            wrote = true;
+            line_open = true;
             break;
         }
         case S_LET: *slot(s->name) = eval(s->value); break;
@@ -239,10 +365,12 @@ static void run_block(const Stmt *s) {
         case S_WHILE:
             while (eval(s->value).number) run_block(s->body);
             break;
+        case S_CALL: perform(s->procedure, s->value, s->limit); break;
+        case S_RETURN: returned = eval(s->value); break;
         }
         if (s->ends_sentence) {
-            if (wrote) fputc('\n', output);
-            wrote = false;
+            if (line_open) fputc('\n', output);
+            line_open = false;
         }
     }
 }
@@ -251,6 +379,7 @@ int evaluate(FILE *out, const Program *program) {
     char base;
     output = out;
     depth = 0;
+    line_open = false;
     stack_base = (uintptr_t)&base;
     if (values) memset(values, 0, sizeof *values * (size_t)capacity);
     run_block(program->commands);
@@ -267,7 +396,8 @@ int yasin_run_source(const char *text, size_t len, FILE *out, FILE *err) {
     if (!copy) return 1;
     memcpy(copy, text, len);
     copy[len] = '\0';
-    source = (Source){"", copy, len};
+    source = (Source){"", copy, len, 0};
+    load_text();
     yasin_errors = err;
     yasin_trap = &trap;
     int code = 1;

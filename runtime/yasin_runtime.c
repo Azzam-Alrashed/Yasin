@@ -1,10 +1,12 @@
 /* بيئة تشغيل ياسين: يُضمّنها المترجم في أول كل برنامج يولّده. */
+#include <errno.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 typedef struct {
@@ -73,6 +75,13 @@ union ys_item {
     ys_list list;
     ys_item *record;
 };
+
+/* قيمة قد تكون خطأً: إن كان failed ففي reason سببه، وإلا ففي value القيمة. */
+typedef struct {
+    bool failed;
+    ys_text reason;
+    ys_item value;
+} ys_result;
 
 /* القوائم والسجلات لا تُحرَّر بعد، حتى يأتي نظام الملكية. */
 static ys_item *ys_items(size_t n) {
@@ -148,10 +157,16 @@ static inline bool ys_same_text(ys_text a, ys_text b) { return a.len == b.len &&
 /* الاستدعاء الذاتي بلا نهاية يملأ المكدس، فنوقفه برسالة بدل انهيار صامت. */
 static void ys_overflow(int number) {
     (void)number;
-    static const char message[] = "\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل تعريفًا يستدعي نفسه بلا نهاية\n";
+    static const char message[] = "\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل تعريفًا أو إجراءً يستدعي نفسه بلا نهاية\n";
     fflush(stdout);
     if (write(2, message, sizeof message - 1)) {}
     _exit(1);
+}
+
+/* الإجراء الذي لا يُرجع قد يصير حلقة لا تملأ المكدس، فيُعدّ عمق الاستدعاء. */
+static long ys_depth;
+static inline void ys_enter(void) {
+    if (++ys_depth > 1000000) ys_overflow(0);
 }
 
 static void ys_guard_stack(void) {
@@ -164,9 +179,94 @@ static void ys_guard_stack(void) {
     sigaction(SIGBUS, &action, NULL);
 }
 
-static __attribute__((noinline)) void ys_write_text(ys_text text) { fwrite(text.bytes, 1, text.len, stdout); }
-static inline void ys_write_number(int64_t value) { ys_put_number(stdout, value); }
-static __attribute__((noinline)) void ys_end_line(void) { fputc('\n', stdout); }
+/* ---- الملفات (التصميم ٦-٤) ---- */
+
+/* رسالة فيها اسم الملف، كـ«الملف «x» غير موجود». */
+static ys_text ys_file_message(const char *format, ys_text path) {
+    size_t n = strlen(format) + path.len + 1;
+    char *bytes = malloc(n);
+    if (!bytes) { fputs("خطأ تشغيل: نفدت الذاكرة\n", stderr); exit(1); }
+    snprintf(bytes, n, format, (int)path.len, path.bytes);
+    return (ys_text){bytes, strlen(bytes)};
+}
+
+/* اسم الملف بصفر في آخره، أو NULL إن كان فيه صفر لا يصلح في اسم. */
+static char *ys_path(ys_text path) {
+    if (memchr(path.bytes, 0, path.len)) return NULL;
+    char *name = malloc(path.len + 1);
+    if (!name) { fputs("خطأ تشغيل: نفدت الذاكرة\n", stderr); exit(1); }
+    memcpy(name, path.bytes, path.len);
+    name[path.len] = 0;
+    return name;
+}
+
+static bool ys_utf8(const unsigned char *s, size_t len) {
+    for (size_t i = 0; i < len;) {
+        unsigned c = s[i], n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+        if (!n || i + n > len) return false;
+        uint32_t cp = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+        for (unsigned k = 1; k < n; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return false;
+            cp = cp << 6 | (s[i + k] & 0x3F);
+        }
+        static const uint32_t least[] = {0, 0, 0x80, 0x800, 0x10000};
+        if (cp < least[n] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+        i += n;
+    }
+    return true;
+}
+
+/* يقرأ الملف كله نصًّا، أو يعيد خطأً سببه بلغة بسيطة. */
+static ys_result ys_read_file(ys_text path) {
+    ys_result r = {0};
+    const char *problem = NULL;
+    char *name = ys_path(path), *bytes = NULL;
+    size_t len = 0, capacity = 4096, got;
+    struct stat info;
+    FILE *f = name ? fopen(name, "rb") : NULL;
+    if (!f) problem = name && errno == EACCES ? "لا إذن بقراءة الملف «%.*s»" : name && errno != ENOENT ? "تعذّر فتح الملف «%.*s»" : "الملف «%.*s» غير موجود";
+    else if (fstat(fileno(f), &info) == 0 && S_ISDIR(info.st_mode)) problem = "«%.*s» مجلد لا ملف";
+    else {
+        bytes = malloc(capacity);
+        while (bytes && (got = fread(bytes + len, 1, capacity - len, f)) > 0)
+            if ((len += got) == capacity) bytes = realloc(bytes, capacity *= 2);
+        if (!bytes) { fputs("خطأ تشغيل: نفدت الذاكرة\n", stderr); exit(1); }
+        if (ferror(f)) problem = "تعذّرت قراءة الملف «%.*s»";
+        else if (!ys_utf8((const unsigned char *)bytes, len)) problem = "الملف «%.*s» ليس نصًّا بترميز UTF-8";
+    }
+    if (f) fclose(f);
+    free(name);
+    if (problem) {
+        r.failed = true;
+        r.reason = ys_file_message(problem, path);
+    } else r.value.text = (ys_text){bytes, len};
+    return r;
+}
+
+/* «اكتبْ … في الملفِّ» يحل محل ما فيه، و«أضِفْ … إلى الملفِّ» يزيد في آخره. وفشلهما خطأ تشغيل. */
+static void ys_write_file(ys_text path, ys_text text, bool append, int line) {
+    char *name = ys_path(path);
+    FILE *f = name ? fopen(name, append ? "ab" : "wb") : NULL;
+    const char *problem = NULL;
+    if (!f) problem = !name ? "تعذّرت الكتابة في الملف «%.*s»: اسمه لا يصلح"
+                    : errno == ENOENT ? "تعذّرت الكتابة في الملف «%.*s»: المجلد غير موجود"
+                    : errno == EACCES ? "تعذّرت الكتابة في الملف «%.*s»: لا إذن بالكتابة فيه"
+                    : errno == EISDIR ? "تعذّرت الكتابة في الملف «%.*s»: هذا مجلد لا ملف"
+                    : "تعذّرت الكتابة في الملف «%.*s»";
+    else {
+        bool ok = fwrite(text.bytes, 1, text.len, f) == text.len;
+        if (fclose(f) != 0 || !ok) problem = "تعذّرت الكتابة في الملف «%.*s»";
+    }
+    free(name);
+    if (problem) ys_stop(line, ys_file_message(problem, path).bytes);
+}
+
+/* كُتب شيء في السطر ولم يُختم بعد: ما يكتبه الإجراء يُختم بنقطة الجملة التي استدعته. */
+static bool ys_line_open;
+static __attribute__((noinline)) void ys_write_text(ys_text text) { fwrite(text.bytes, 1, text.len, stdout); ys_line_open = true; }
+static inline void ys_write_number(int64_t value) { ys_put_number(stdout, value); ys_line_open = true; }
+static __attribute__((noinline)) void ys_end_line(void) { fputc('\n', stdout); ys_line_open = false; }
+static inline void ys_end_sentence(void) { if (ys_line_open) ys_end_line(); }
 
 static int ys_finish(void) {
     if (fflush(stdout) == 0 && !ferror(stdout)) return 0;

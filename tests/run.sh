@@ -3,6 +3,7 @@
 #   tests/accept/*.يس  برنامج مقبول، وناتجه المنتظر في الملف المجاور .ناتج
 #   tests/reject/*.txt برنامج مرفوض في كل سطر، وبعد ⇐ جزء من رسالته
 #   tests/warn/*.txt   مثله، لكنه مقبول مع تنبيه
+#   tests/units/       ملفات يستعمل بعضها بعضًا. ما بجانبه .رسالة فمرفوض، وفيها جزء من رسالته
 # كل برنامج مقبول يُفحص أيضًا بلا تشكيل، ويجب أن تبقى شجرته وناتجه كما هما.
 cd "$(dirname "$0")/.." || exit 1
 yasin=${YASIN:-build/yasin}
@@ -21,8 +22,10 @@ accept() { # الملف، الناتج المنتظر
     local out plain
     if ! "$yasin" "$mode" "$1" >"$tmp/out" 2>"$tmp/err"; then flunk "$1" "$(cat "$tmp/err")"; return; fi
     if ! out=$(diff "$2" "$tmp/out"); then flunk "$1: ناتج مختلف" "$out"; return; fi
-    strip "$1" > "$tmp/plain.يس"
-    plain=$("$yasin" شجرة "$tmp/plain.يس" 2>&1)
+    # بجانب الأصل، لتُفهم أسماء الملفات المستعملة من مجلده.
+    plain="$(dirname "$1")/.بلا-تشكيل-$$.يس"
+    strip "$1" > "$plain"
+    plain=$("$yasin" شجرة "$plain" 2>&1; rm -f "$plain")
     if [ "$plain" != "$("$yasin" شجرة "$1" 2>&1)" ]; then flunk "$1: اختلفت الشجرة بلا تشكيل" "$plain"; return; fi
     pass
 }
@@ -44,6 +47,15 @@ messages() { # المجلد، رمز الخروج المنتظر
 }
 messages tests/reject 1
 messages tests/warn 0
+
+# ملفات مرفوضة يستعمل بعضها بعضًا
+for f in tests/units/*.رسالة; do
+    program=${f%.رسالة}.يس expected=$(cat "$f")
+    out=$("$yasin" شجرة "$program" 2>&1 >/dev/null); code=$?
+    if [ "$code" != 1 ]; then flunk "$program: رمز الخروج $code" "$out"
+    elif [[ $out != *"$expected"* ]]; then flunk "$program: المنتظر «$expected»" "$out"
+    else pass; fi
+done
 
 # أخطاء التشغيل
 while IFS= read -r line || [ -n "$line" ]; do

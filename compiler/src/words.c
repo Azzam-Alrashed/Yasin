@@ -61,7 +61,7 @@ void check_ending(const Token *t, Case wanted, State state, bool alif) {
     if (!alif) {
         if (last->cp == ALIF || last->cp == MAQSURA) return; /* الإعراب مقدَّر */
         if (wanted == NASB && state == INDEFINITE && (vowel == 0 || vowel == FATHATAN)
-            && last->cp != TA_MARBUTA && last->cp != HAMZA)
+            && last->cp != TA_MARBUTA && last->cp != HAMZA && last->cp != 0x623) /* «خطأً» */
             warn(t->span, "«%.*s» منصوبة منوّنة، فتُكتب بألف في آخرها", WORD(t));
         if (vowel == 0) return;
         if (vowel == SUKUN) {

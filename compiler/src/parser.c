@@ -14,8 +14,26 @@ static int symbol_count;
 static Definition *definitions;
 static int definition_count;
 static Definition *pair; /* التعريف الذي معطاه مثنى، في أثناء جسمه */
+static Procedure *procedures;
+static int procedure_count;
+static Procedure *current_procedure; /* الإجراء الذي يُقرأ جسمه */
+static Procedure *verb_procedure;    /* الإجراء الذي وجده verb_at آخر مرة */
+
+/* ما قد يكون خطأً لا يُستعمل حتى يُفحص (التصميم ٦-٢). ويجوز في موضعين فقط:
+ * قيمة «ليكن»، واسم «كان» قبل «خطأً». */
+static bool fallible_ok;
+
+/* ما فُحص بـ«إن كان … خطأً» ولم يكن اسمًا: يُحفظ ناتجه في اسم خفي،
+ * فيعود إليه الضمير، ويُقرأ منه إن ذُكرت العبارة نفسها في الجواب. */
+typedef struct Narrowed {
+    const struct Expr *value;
+    Symbol *as;
+    struct Narrowed *next;
+} Narrowed;
+static Narrowed *narrowed;
 
 static TypeVar NUMBER = {.type = TYPE_NUMBER}, TEXT = {.type = TYPE_TEXT};
+static TypeVar WRITABLE; /* للضمير بعد «اكتبْ»: عدد أو نص، لا قائمة ولا سجل */
 
 static TypeVar *root(TypeVar *t) {
     while (t->link) t = t->link;
@@ -169,7 +187,7 @@ static bool is_reserved(const Token *t) {
         "اكتب", "ليكن", "لتكن", "زد", "أنقص", "ثم", "في", "إليه", "إليها", "منه", "منها",
         "مضروبا", "مضروبة", "موصولا", "موصولة", "ملحقا", "ملحقة", "خالية", "به", "بها", "مضافا", "مضافة", "مطروحا", "مطروحة",
         "إن", "إذا", "وإلا", "إلا", "كان", "كانت", "لكل", "ما", "دام", "دامت", "من", "إلى", "هو", "هي", "أو", "غير", "لا",
-        "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي",
+        "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي", "خطأ", "مقروءا", "مقروءة", "أضف", "قيل", "أرجع",
     };
     for (size_t i = 0; i < sizeof words / sizeof *words; i++)
         if (word_is(t, 0, words[i])) return true;
@@ -318,23 +336,35 @@ static Expr *name_expr(Symbol *s, Span span) {
     return e;
 }
 
+static Expr *settle(Expr *e, bool ok);
+static bool by_pronoun; /* العبارة ضمير، فلا تُقتبس في الرسالة */
+
 /* مرجع الضمير: الاسم الوحيد في النطاق الذي يوافقه (القسم ٣-٣). */
 static Expr *pronoun(Suffix s, TypeVar *wanted, Span at) {
     if (pair && s != THEIR)
         fail(at, MULBIS, "المعطى اثنان، فاكتب «أولُهما» أو «ثانيهما» بدل الضمير");
     if (s == THEIR) fail(at, MUHAL, "«هما» اثنان، ولا يصلح هنا إلا واحد");
     Symbol *found = NULL, *other = NULL;
-    for (Symbol *c = symbols; c; c = c->next) {
-        if (!may_agree(c, s == HER) || !compatible(c->type, wanted)) continue;
+    /* الأسماء المعلنة، ثم ما فُحص بـ«إن كان … خطأً». */
+    Narrowed *n = narrowed;
+    for (Symbol *c = symbols; c || n; c = c ? c->next : NULL) {
+        if (!c) { c = n->as; n = n->next; }
+        if (!may_agree(c, s == HER)) continue;
+        if (wanted == &WRITABLE ? type_of(c->type) == TYPE_LIST || type_of(c->type) == TYPE_RECORD : !compatible(c->type, wanted))
+            continue;
         if (found) other = c;
         else found = c;
     }
     if (!found) fail(at, MUHAL, "لا اسم يعود إليه الضمير «%s» هنا", pronoun_names[s]);
+    if (wanted == &WRITABLE) wanted = NULL;
     if (other)
         fail(at, MULBIS, "الضمير «%s» يحتمل «%s» و«%s»، فاكتب الاسم", pronoun_names[s], symbol_text(found), symbol_text(other));
     agree(found, s == HER);
     if (wanted) unify(found->type, wanted);
-    return name_expr(found, at);
+    by_pronoun = true;
+    Expr *e = settle(name_expr(found, at), false);
+    by_pronoun = false;
+    return e;
 }
 
 static void require(const Expr *e, TypeVar *wanted) {
@@ -342,7 +372,7 @@ static void require(const Expr *e, TypeVar *wanted) {
     if (type_of(wanted) == TYPE_NUMBER) {
         /* اقتبس العبارة إن قصرت، ليعرف المبتدئ أيّ كلمة يقصد الخطأ */
         size_t n = e->span.end - e->span.start;
-        const char *at = source.text + e->span.start;
+        const char *at = e->span.file->text + e->span.start;
         bool quoted = n >= 2 && memcmp(at, "«", 2) == 0; /* النص مقتبس أصلًا */
         if (n <= 40 && !memchr(at, '\n', n))
             fail(e->span, MUHAL, quoted ? "%.*s %s، والحساب لا يكون إلا بالأعداد" : "«%.*s» %s، والحساب لا يكون إلا بالأعداد",
@@ -353,6 +383,106 @@ static void require(const Expr *e, TypeVar *wanted) {
 }
 
 static void need_number(const Expr *e) { require(e, &NUMBER); }
+
+/* ---- الخطأ قيمة (التصميم ٦-٢) ---- */
+
+static bool same_expr(const Expr *a, const Expr *b) {
+    if (!a || !b) return a == b;
+    if (a->kind != b->kind || a->number != b->number || a->name != b->name || a->definition != b->definition
+        || a->field != b->field || a->item_count != b->item_count || a->text_len != b->text_len)
+        return false;
+    if (a->text_len && memcmp(a->text, b->text, a->text_len)) return false;
+    for (int i = 0; i < a->item_count; i++)
+        if (!same_expr(a->items[i], b->items[i])) return false;
+    return same_expr(a->left, b->left) && same_expr(a->right, b->right);
+}
+
+/* العبارة كما كُتبت بلا تشكيل، لتوضع في جملة الإصلاح المقترحة فلا تخالف حركتُها موقعَها. */
+static const char *plain_text(Span at) {
+    char *out = allocate(at.end - at.start + 1), *p = out;
+    for (size_t i = at.start; i < at.end;) {
+        uint32_t cp = 0;
+        int n = decode_utf8(at.file->text + i, at.end - i, &cp);
+        if (n <= 0) n = 1;
+        if (!(cp >= 0x64B && cp <= 0x652)) { memcpy(p, at.file->text + i, (size_t)n); p += n; }
+        i += (size_t)n;
+    }
+    return out;
+}
+
+static bool feminine_expr(const Expr *e) {
+    const Symbol *s = e->kind == E_NAME ? e->name : e->kind == E_CALL ? e->definition->head : NULL;
+    return s && !s->open && s->feminine;
+}
+
+/* استُعمل ما قد يكون خطأً قبل فحصه: يُرفض، ومعه الجملة التي تصلحه. */
+static bool in_definition;
+
+static _Noreturn void unhandled(const Expr *e) {
+    const char *text = plain_text(e->span);
+    if (in_definition) /* في الخبر: ينقل التعريف الخطأ أو يستبدل به قيمة */
+        fail(e->span, MUHAL, "«%s» قد %s خطأً ولم يُعالَج ذلك. افحص%s في التعريف قبل أن تستعمل%s، مثل: "
+             "… خطأٌ إن %s %s خطأً، وإلا فهو …", text, feminine_expr(e) ? "تكون" : "يكون",
+             feminine_expr(e) ? "ها" : "ه", feminine_expr(e) ? "ها" : "ه", feminine_expr(e) ? "كانت" : "كان", text);
+    if (feminine_expr(e))
+        fail(e->span, MUHAL, "«%s» قد تكون خطأً ولم يُعالَج ذلك. افحصها قبل أن تستعملها، مثل: "
+             "إن كانت %s خطأً فاكتبْ سببَها، وإلا فاكتبْها.", text, text);
+    fail(e->span, MUHAL, "«%s» قد يكون خطأً ولم يُعالَج ذلك. افحصه قبل أن تستعمله، مثل: "
+         "إن كان %s خطأً فاكتبْ سببَه، وإلا فاكتبْه.", text, text);
+}
+
+/* حال ما قد يكون خطأً في موضعه: سليم بعد الفحص فيُقرأ، أو لم يُفحص، أو ثبت أنه خطأ.
+ * ok: يجوز هنا ما لم يُفحص. */
+static Expr *settle(Expr *e, bool ok) {
+    if (e->kind == E_CALL && e->may_fail)
+        for (const Narrowed *n = narrowed; n; n = n->next)
+            if (same_expr(n->value, e)) {
+                Span span = e->span;
+                e = name_expr(n->as, span);
+                break;
+            }
+    if (e->kind == E_NAME && e->name->fallible) {
+        if (e->name->fault == SAFE) {
+            e->unwrap = true;
+            return e;
+        }
+        e->may_fail = true;
+        if (e->name->fault == FAILED && !ok) {
+            bool her = !e->name->open && e->name->feminine;
+            const char *what = by_pronoun ? "الضمير يعود إلى" : plain_text(e->span);
+            fail(e->span, MUHAL, her ? "%s%s%s خطأ هنا، فلا قيمة لها تُستعمل. اكتبْ سببَها بدلها، مثل «فاكتبْ سببَها»"
+                                     : "%s%s%s خطأ هنا، فلا قيمة له تُستعمل. اكتبْ سببَه بدله، مثل «فاكتبْ سببَه»",
+                 by_pronoun ? "" : "«", what, by_pronoun ? "" : "»");
+        }
+    }
+    if (e->may_fail && !ok) unhandled(e);
+    return e;
+}
+
+/* بعد «إن كان X خطأً»: X خطأ في جواب هذا الشرط. يعيد الاسم الذي يحمله، أو NULL. */
+static Symbol *begin_check(Expr *condition) {
+    if (!condition || condition->kind != E_IS_ERROR || !condition->left->may_fail) return NULL;
+    Expr *x = condition->left;
+    if (x->kind == E_NAME) {
+        x->name->fault = FAILED;
+        return x->name;
+    }
+    const Symbol *head = x->definition->head;
+    Symbol *s = allocate(sizeof *s);
+    *s = *head;
+    s->next = NULL;
+    s->type = x->type;
+    s->fallible = true;
+    s->fault = FAILED;
+    s->id = ++symbol_count;
+    Narrowed *n = allocate(sizeof *n);
+    n->value = x;
+    n->as = s;
+    n->next = narrowed;
+    narrowed = n;
+    condition->name = s;
+    return s;
+}
 
 /* ---- الحروف المتصلة: و، ل ---- */
 
@@ -405,6 +535,29 @@ static int annexed_name(const Symbol *s) {
     return 0;
 }
 
+/* ---- الملفات المستعملة (التصميم ٤-٨) ---- */
+
+/* أيرى الملف الذي فيه from ما عُرّف في ملف defined؟ */
+static bool sees(const Token *from, const Token *defined) {
+    return unit_sees(from->span.file->unit, defined->span.file->unit);
+}
+
+static bool any_unit; /* البحث في كل الملفات، لمنع تعريفين باسم واحد */
+
+/* اسم الملف كما يُكتب في جملة الاستعمال: بلا مجلده إن كان في مجلد الملف الذي يستعمله. */
+static const char *path_from(const Source *user, const Source *used) {
+    const char *a = strrchr(user->path, '/'), *b = strrchr(used->path, '/');
+    size_t da = a ? (size_t)(a - user->path) + 1 : 0, db = b ? (size_t)(b - used->path) + 1 : 0;
+    return da == db && !strncmp(user->path, used->path, da) ? used->path + db : used->path;
+}
+
+/* استُدعي تعريف في ملف لم يستعمله هذا الملف: يُقال أين هو، وما الجملة التي تضيفه. */
+static _Noreturn void unseen(const Token *at, const Definition *d) {
+    const char *path = path_from(at->span.file, d->start->span.file);
+    fail(at->span, MUHAL, "«%s» معرَّف في «%s»، ولم يستعمله هذا الملف. اكتبْ في أوله: يستعملُ هذا الملفُّ «%s».",
+         symbol_text(d->head), path, path);
+}
+
 /* صفة معرَّفة: «زوجيًّا» و«زوجيةً» و«فرديٍّ». */
 static Definition *adjective_at(const Token *t, bool *negated, bool *feminine, bool *alif) {
     if (t->kind != T_WORD || t->count < 2) return NULL;
@@ -414,8 +567,11 @@ static Definition *adjective_at(const Token *t, bool *negated, bool *feminine, b
     if (*feminine) n.letters[--n.count - 1].marks &= (uint16_t)~VOWELS;
     for (Definition *d = definitions; d; d = d->next) {
         if (d->kind != D_ADJECTIVE) continue;
-        if (same_name(&n, d->head)) { *negated = false; return d; }
-        if (d->negation && same_name(&n, d->negation)) { *negated = true; return d; }
+        if (same_name(&n, d->head)) *negated = false;
+        else if (d->negation && same_name(&n, d->negation)) *negated = true;
+        else continue;
+        if (!any_unit && !sees(t, d->start)) unseen(t, d);
+        return d;
     }
     return NULL;
 }
@@ -455,6 +611,7 @@ static Expr *binary(ExprKind kind, Expr *left, Expr *right, Span span) {
 }
 
 static bool verb_at(const Token *t, int skip, StmtKind *kind, bool *feminine);
+static Procedure *procedure_at(const Token *t, int skip, bool any);
 
 /* أتبدأ بعد الفاصلة جملة معطوفة لا عنصر آخر؟ */
 static bool link_at(const Token *t) {
@@ -499,7 +656,7 @@ static Record *record_named(const Token *t, bool *alif) {
     *alif = t->letters[t->count - 1].cp == ALIF && t->count > 2;
     Name n = read_name(t, false, *alif);
     for (Record *r = records; r; r = r->next)
-        if (same_name(&n, r->name)) return r;
+        if (same_name(&n, r->name) && sees(t, r->start)) return r;
     return NULL;
 }
 
@@ -545,7 +702,7 @@ static Expr *parse_record(Record *r, Case wanted, bool alif) {
 /* «اسمَ زيدٍ» و«طولُه»: حقل السجل. */
 static Expr *parse_field(Case wanted) {
     for (Record *r = records; r; r = r->next)
-        for (int i = 0; i < r->count; i++) {
+        for (int i = 0; i < r->count && sees(tok, r->start); i++) {
             int found = annexed_name(r->fields[i]);
             if (!found) continue;
             if (found == 1 && (tok[1].kind != T_WORD || is_reserved(&tok[1]))) continue;
@@ -572,9 +729,48 @@ static Expr *parse_field(Case wanted) {
     return NULL;
 }
 
+/* «سببُه» و«سببُ الصفحةِ»: نص الخطأ، بعد أن ثبت بـ«إن كان … خطأً». */
+static Expr *parse_reason(int found, Case wanted) {
+    Expr *e = new_expr(E_REASON, &TEXT, tok->span);
+    Suffix s = (Suffix)(found - 1);
+    if (s == THEIR) fail(tok->span, MUHAL, "«هما» اثنان، ولا يصلح هنا إلا واحد");
+    if (s) {
+        Token stem;
+        suffix_of(tok, &stem);
+        check_head(tok, stem.count, wanted);
+        check_pronoun(tok, stem.count, wanted, s);
+        Span at = tok->span;
+        tok++;
+        Symbol *found_symbol = NULL;
+        Narrowed *n = narrowed;
+        for (Symbol *c = symbols; c || n; c = c ? c->next : NULL) {
+            if (!c) { c = n->as; n = n->next; }
+            if (!c->fallible || c->fault != FAILED || !may_agree(c, s == HER)) continue;
+            if (found_symbol) fail(at, MULBIS, "الضمير «%s» يحتمل «%s» و«%s»، فاكتب الاسم", pronoun_names[s], symbol_text(found_symbol), symbol_text(c));
+            found_symbol = c;
+        }
+        if (!found_symbol)
+            fail(at, MUHAL, "لا خطأ هنا يعود إليه الضمير «%s». «سببُه» يأتي في جواب «إن كان … خطأً»، مثل: "
+                 "إن كان متوسطُ الأعدادِ خطأً فاكتبْ سببَه.", pronoun_names[s]);
+        agree(found_symbol, s == HER);
+        e->left = name_expr(found_symbol, at);
+    } else {
+        check_head(tok, tok->count, wanted);
+        tok++;
+        fallible_ok = true;
+        Expr *of = parse_primary(JARR);
+        if (of->kind != E_NAME || !of->name->fallible || of->name->fault != FAILED)
+            fail(of->span, MUHAL, "لا سبب إلا للخطأ، ولم يثبت هنا أن «%s» خطأ. افحصه أولًا بـ«إن كان … خطأً»", plain_text(of->span));
+        e->left = of;
+    }
+    e->span.end = tok[-1].span.end;
+    return e;
+}
+
 static Expr *parse_builtin(Case wanted) {
     Span span = tok->span;
     int found;
+    if ((found = annexed_at("سَبَب"))) return parse_reason(found, wanted);
     if ((found = annexed_at("سَالِب"))) {
         Expr *e = new_expr(E_NEGATE, &NUMBER, span);
         e->left = argument(found, wanted, &NUMBER);
@@ -653,6 +849,7 @@ static Expr *parse_builtin(Case wanted) {
 static Expr *call(Definition *d, Span span) {
     Expr *e = new_expr(E_CALL, d->type, span);
     e->definition = d;
+    e->may_fail = d->fallible;
     return e;
 }
 
@@ -677,6 +874,7 @@ static Expr *parse_call(Case wanted) {
                 if (!same_name(&n, d->words[i])) break;
             }
             if (i < d->word_count || !lam_at(&tok[i])) continue;
+            if (!sees(tok, d->start)) unseen(tok, d);
             for (i = 0; i < d->word_count; i++) check_ending(&tok[i], wanted, DEFINITE, false);
             tok += d->word_count;
             Expr *e = call(d, span);
@@ -694,6 +892,7 @@ static Expr *parse_call(Case wanted) {
         }
         int found = annexed_name(d->head);
         if (!found) continue;
+        if (!sees(tok, d->start)) unseen(tok, d);
         Expr *e = call(d, span);
         if (d->param_count == 2) {
             if (found == THEIR + 1) {
@@ -716,7 +915,7 @@ static Expr *parse_call(Case wanted) {
     return NULL;
 }
 
-static Expr *parse_primary(Case wanted) {
+static Expr *primary(Case wanted) {
     if (tok->kind == T_STRING) {
         Expr *e = new_expr(E_TEXT, &TEXT, tok->span);
         e->text = tok->string;
@@ -744,6 +943,13 @@ static Expr *parse_primary(Case wanted) {
     if (r && !starts_with_al(tok)) return parse_record(r, wanted, alif);
     Expr *e = parse_builtin(wanted);
     if (e) return e;
+    if (word_is(tok, 0, "مَقْرُوءًا") || word_is(tok, 0, "مَقْرُوءَة"))
+        fail(tok->span, MUHAL, "قراءة الملف أمر له أثر، فلا تكون إلا بعد «ليكن» مباشرة، مثل: "
+             "ليكنِ النصُّ مقروءًا من الملفِّ «index.html».");
+    if (annexed_at("نَاتِج") == 1 && procedure_at(tok + 1, 0, false))
+        fail(tok->span, MUHAL, "الإجراء أمر له أثر، فلا يؤخذ ناتجه إلا بعد «ليكن» مباشرة، مثل: ليكنِ الناتجُ %.*s.", (int)(tok[1].span.end - tok->span.start), tok->span.file->text + tok->span.start);
+    if (word_is(tok, 0, "خَطَأ"))
+        fail(tok->span, MUHAL, "«خطأ» لا يكون إلا ناتجًا لتعريف، مثل: متوسطُ القائمةِ خطأٌ «القائمة خالية» إن كانت القائمةُ خاليةً، وإلا فهو …");
     require_name("عدد أو نص أو اسم");
     if ((e = parse_field(wanted))) return e;
     if ((e = parse_call(wanted))) return e;
@@ -758,6 +964,12 @@ static Expr *parse_primary(Case wanted) {
         tok++;
     }
     return e;
+}
+
+static Expr *parse_primary(Case wanted) {
+    bool ok = fallible_ok;
+    fallible_ok = false;
+    return settle(primary(wanted), ok);
 }
 
 typedef struct {
@@ -789,6 +1001,7 @@ static Expr *parse_expr(Case wanted) {
     bool feminine, other;
     const Operation *op = operation_at(tok, &feminine);
     if (!op) return left;
+    if (left->may_fail) unhandled(left);
     bool join = op->kind == E_JOIN, append = op->kind == E_APPEND;
     if (join) require(left, &TEXT);
     else if (append) require(left, list_of(new_type()));
@@ -890,11 +1103,30 @@ static Expr *parse_condition(bool dama) {
     if (comparison_at(tok, &kind) || word_is(tok, 0, "غَيْر") || word_is(tok, 0, "خَالِيَة") || adjective_at(tok, &negated, &feminine, &alif))
         subject = pronoun(kanat ? HER : HIS, NULL, span);
     else {
+        fallible_ok = !dama;
         subject = parse_expr(RAF);
+        fallible_ok = false;
         if (kanat && !expr_agrees(subject, true))
             fail(span, QABIH, dama ? "«دامت» للمؤنث، وما بعدها مذكر، فاكتب «دام»" : "«كانت» للمؤنث، وما بعدها مذكر، فاكتب «كان»");
     }
     Span at = tok->span;
+    if (word_is(tok, 0, "خَطَأ")) { /* «إن كان متوسطُ الأعدادِ خطأً» */
+        if (dama) fail(tok->span, QABIH, "يُفحص الخطأ بـ«إن كان … خطأً»، لا بـ«ما دام»");
+        check_ending(tok, NASB, INDEFINITE, false);
+        tok++;
+        if (!subject->may_fail) {
+            const Symbol *n = subject->kind == E_NAME ? subject->name : NULL;
+            if (n && n->fallible) /* ثبت قبل هذا أنه سليم */
+                warn(subject->span, feminine_expr(subject) ? "ثبت قبل هذا أن «%s» ليست خطأً، فلا حاجة إلى فحصها مرة أخرى"
+                                                           : "ثبت قبل هذا أن «%s» ليس خطأً، فلا حاجة إلى فحصه مرة أخرى", plain_text(subject->span));
+            else warn(subject->span, "«%s» لا يكون خطأً أبدًا، فلا حاجة إلى الفحص", plain_text(subject->span));
+        }
+        Expr *e = new_expr(E_IS_ERROR, &NUMBER, at);
+        e->left = subject;
+        e->span.end = tok[-1].span.end;
+        return e;
+    }
+    if (subject->may_fail) unhandled(subject);
     if (comparison_at(tok, &kind)) {
         check_ending(tok, NASB, ANNEXED, false);
         tok += 2;
@@ -971,11 +1203,31 @@ static bool skip_pronoun(Symbol *owner, int skip) {
 
 /* ---- الأوامر ---- */
 
+/* أهذه الكلمة فعل إجراء معرَّف؟ any: في كل الملفات، لمنع إجراءين باسم واحد. */
+static Procedure *procedure_at(const Token *t, int skip, bool any) {
+    if (t->kind != T_WORD) return NULL;
+    for (Procedure *p = procedures; p; p = p->next) {
+        if (t->count - skip != p->verb_count) continue;
+        int i = 0;
+        for (; i < p->verb_count; i++) {
+            uint16_t marks = t->letters[skip + i].marks;
+            if (i == p->verb_count - 1) marks &= (uint16_t)~VOWELS;
+            if (t->letters[skip + i].cp != p->verb[i].cp || !marks_agree(marks, p->verb[i].marks)) break;
+        }
+        if (i < p->verb_count) continue;
+        if (!any && !sees(t, p->start)) continue;
+        return p;
+    }
+    return NULL;
+}
+
 /* أول الكلمة فعل من الأفعال المبنية؟ skip لتخطي واو العطف أو فائه. */
 static bool verb_at(const Token *t, int skip, StmtKind *kind, bool *feminine) {
     static const struct { const char *form; StmtKind kind; bool feminine; } verbs[] = {
-        {"اكْتُبْ", S_WRITE, false}, {"ليَكُنْ", S_LET, false}, {"لتَكُنْ", S_LET, true},
-        {"زِدْ", S_INCREASE, false}, {"أَنْقِصْ", S_DECREASE, false},
+        {"اكْتُبْ", S_WRITE, false}, {"اكْتُبْه", S_WRITE, false}, {"اكْتُبْهَا", S_WRITE, false},
+        {"ليَكُنْ", S_LET, false}, {"لتَكُنْ", S_LET, true},
+        {"زِدْ", S_INCREASE, false}, {"أَنْقِصْ", S_DECREASE, false}, {"أَضِفْ", S_APPEND_FILE, false},
+        {"أَرْجِعْ", S_RETURN, false},
     };
     for (size_t i = 0; i < sizeof verbs / sizeof *verbs; i++)
         if (word_is(t, skip, verbs[i].form)) {
@@ -983,7 +1235,12 @@ static bool verb_at(const Token *t, int skip, StmtKind *kind, bool *feminine) {
             *feminine = verbs[i].feminine;
             return true;
         }
-    return false;
+    Procedure *p = procedure_at(t, skip, false);
+    if (!p) return false;
+    *kind = S_CALL;
+    *feminine = false;
+    verb_procedure = p;
+    return true;
 }
 
 static Stmt *new_stmt(StmtKind kind, Span span) {
@@ -1013,14 +1270,75 @@ static Symbol *declare(const Token *t, const Name *name, TypeVar *type, bool fem
     return s;
 }
 
+/* «في الملفِّ «out.html»» و«إلى الملفِّ …» و«من الملفِّ …»: يعيد اسم الملف، وهو نص. */
+static Expr *parse_file(const char *preposition) {
+    if (!at_word(preposition)) {
+        static char wanted[64];
+        snprintf(wanted, sizeof wanted, "«%s الملفِّ» واسم الملف", !strcmp(preposition, "مِنْ") ? "من" : !strcmp(preposition, "إِلَى") ? "إلى" : "في");
+        unexpected(wanted);
+    }
+    tok++;
+    if (!at_word("المَلَفّ")) unexpected("«الملفِّ» واسمه، مثل «الملفِّ «index.html»»");
+    check_ending(tok, JARR, DEFINITE, false);
+    tok++;
+    Expr *path = parse_primary(JARR);
+    if (!unify(path->type, &TEXT))
+        fail(path->span, MUHAL, "اسم الملف نص بين « و»، مثل «index.html»، وهذا %s", type_name(path->type));
+    return path;
+}
+
+static const char *verb_text(const Procedure *p) { return spelling(p->verb, p->verb_count, false); }
+
+/* معطيات الإجراء بعد فعله: «حيِّ «أحمد»» و«اجمعْ ٣ و٤». */
+static void parse_arguments(const Procedure *p, Expr **first, Expr **second) {
+    for (int i = 0; i < p->param_count; i++) {
+        if (i) {
+            if (!waw_at(tok)) unexpected("«و» والمعطى الثاني");
+            strip_prefix();
+        } else if (tok->kind == T_PERIOD || tok->kind == T_COMMA || tok->kind == T_END)
+            fail(tok->span, MUHAL, "«%s» يأخذ %s، فاكتبه بعده", verb_text(p), p->param_count == 2 ? "معطيين بينهما الواو" : "معطى");
+        Expr *e = parse_expr(NASB);
+        if (!unify(e->type, p->params[i]->type))
+            fail(e->span, MUHAL, "«%s» يأخذ %s، وهذا %s", symbol_text(p->params[i]), type_name(p->params[i]->type), type_name(e->type));
+        *(i ? second : first) = e;
+    }
+}
+
 static Stmt *parse_command(StmtKind kind, bool feminine) {
     Stmt *s = new_stmt(kind, tok->span);
+    if (kind == S_CALL) { /* «حيِّ «أحمد»» */
+        s->procedure = verb_procedure;
+        tok++;
+        parse_arguments(s->procedure, &s->value, &s->limit);
+        return s;
+    }
+    if (kind == S_RETURN) { /* «أرجِعِ المجموعَ» */
+        if (!current_procedure)
+            fail(tok->span, MUHAL, "«أرجِعْ» لا تكون إلا في إجراء، مثل: إذا قيل اجمعِ العددَ والآخرَ فأرجِعِ العددَ مضافًا إليه الآخرُ.");
+        check_jussive(tok);
+        tok++;
+        s->value = parse_expr(NASB);
+        if (!unify(current_procedure->result, s->value->type))
+            fail(s->value->span, MUHAL, "«أرجِعْ» في الإجراء الواحد بنوع واحد، وهذا %s", type_name(s->value->type));
+        return s;
+    }
+    Token stem;
+    Suffix object = kind == S_WRITE ? suffix_of(tok, &stem) : NO_SUFFIX;
+    if (object) { /* «اكتبْه»: المفعول ضمير متصل */
+        Span at = tok->span;
+        tok++;
+        s->value = pronoun(object, &WRITABLE, at);
+        if (at_word("فِي") && word_is(tok + 1, 0, "المَلَفّ")) s->file = parse_file("فِي");
+        return s;
+    }
     check_jussive(tok);
     tok++;
-    if (kind == S_WRITE) {
+    if (kind == S_WRITE || kind == S_APPEND_FILE) {
         s->value = parse_expr(NASB);
         if (type_of(s->value->type) == TYPE_LIST || type_of(s->value->type) == TYPE_RECORD)
             fail(s->value->span, MUHAL, type_of(s->value->type) == TYPE_LIST ? "لا تُكتب القائمة كلها مرة واحدة بعدُ، فاكتب عناصرها واحدًا واحدًا" : "لا يُكتب السجل كله مرة واحدة بعدُ، فاكتب عناصره واحدًا واحدًا");
+        if (kind == S_APPEND_FILE) s->file = parse_file("إِلَى");
+        else if (at_word("فِي") && word_is(tok + 1, 0, "المَلَفّ")) s->file = parse_file("فِي");
         return s;
     }
     if (kind == S_LET) {
@@ -1039,12 +1357,44 @@ static Stmt *parse_command(StmtKind kind, bool feminine) {
         if (dual || plural) fail(tok->span, QABIH, "«%.*s»: المثنى والجمع السالم غير مدعومين اسمًا بعد", WORD(tok));
         check_ending(tok, RAF, name.definite ? DEFINITE : PROPER, false);
         tok++;
-        s->value = parse_expr(NASB);
+        bool read_masculine = word_is(tok, 0, "مَقْرُوءًا");
+        if (read_masculine || word_is(tok, 0, "مَقْرُوءَة")) { /* «ليكنِ النصُّ مقروءًا من الملفِّ «…»» */
+            bool her = feminine || (name.definite && name.letters[name.count - 1].cp == TA_MARBUTA);
+            if (read_masculine == her)
+                fail(tok->span, QABIH, "«%.*s» لا توافق «%.*s»، فاكتبْ «%s»", WORD(tok), WORD(named), her ? "مقروءةً" : "مقروءًا");
+            Expr *e = new_expr(E_READ_FILE, &TEXT, tok->span);
+            check_ending(tok, NASB, INDEFINITE, read_masculine);
+            tok++;
+            e->left = parse_file("مِنْ");
+            e->may_fail = true;
+            e->span.end = tok[-1].span.end;
+            s->value = e;
+        } else if (annexed_at("نَاتِج") == 1 && procedure_at(tok + 1, 0, false)) { /* «ليكنِ الناتجُ ناتجَ اجمعْ ٣ و٤» */
+            Expr *e = new_expr(E_PERFORM, NULL, tok->span);
+            check_head(tok, tok->count, NASB);
+            tok++;
+            e->procedure = procedure_at(tok, 0, false);
+            if (!e->procedure->result)
+                fail(tok->span, MUHAL, "«%.*s» لا يُرجع شيئًا، فلا ناتج له. وإن أردت ناتجًا فاختم جسمه بـ«أرجِعْ …»", WORD(tok));
+            e->type = e->procedure->result;
+            tok++;
+            parse_arguments(e->procedure, &e->left, &e->right);
+            e->span.end = tok[-1].span.end;
+            s->value = e;
+        } else {
+            fallible_ok = true;
+            s->value = parse_expr(NASB);
+            fallible_ok = false;
+        }
         s->name = declare(named, &name, s->value->type, feminine);
+        s->name->fallible = s->value->may_fail;
+        s->name->fault = s->value->may_fail ? MAY_FAIL : SAFE;
         return s;
     }
     const Token *target = tok;
     s->name = use_name(NASB);
+    if (s->name->fallible)
+        fail(target->span, MUHAL, "«%.*s» قد يكون خطأً، فلا يُزاد ولا يُنقص", WORD(target));
     if (!unify(s->name->type, &NUMBER)) fail(target->span, MUHAL, "«%.*s» نص، ولا يُزاد ولا يُنقص إلا العدد", WORD(target));
     s->value = parse_expr(NASB);
     need_number(s->value);
@@ -1072,7 +1422,7 @@ static Stmt *parse_clause(int skip) {
             return s;
         }
     }
-    unexpected("فعل مثل «اكتبْ» أو «ليكنْ» أو «زِدْ» أو «أنقِصْ»");
+    unexpected("فعل مثل «اكتبْ» أو «ليكنْ» أو «زِدْ» أو «أنقِصْ» أو «أضِفْ»");
 }
 
 static bool expr_uses(const Expr *e, const Symbol *s) {
@@ -1154,10 +1504,18 @@ static Stmt *parse_answer(void) {
 static Stmt *parse_if_command(void) {
     Stmt *s = new_stmt(S_IF, tok->span);
     Branch **tail = &s->branches;
+    Narrowed *saved = narrowed;
+    Symbol *checked[64];
+    int checks = 0;
     for (int skip = 0;; skip = 1) {
         Branch *b = allocate(sizeof *b);
         b->condition = parse_if(skip);
+        Symbol *x = begin_check(b->condition);
         b->body = parse_answer();
+        if (x) { /* ما بعد هذا الجواب لا يبلغه إلا السليم */
+            x->fault = SAFE;
+            if (checks < 64) checked[checks++] = x;
+        }
         *tail = b;
         tail = &b->next;
         if (tok[-1].kind == T_PERIOD) break;
@@ -1171,6 +1529,8 @@ static Stmt *parse_if_command(void) {
         }
         if (!else_if_at(tok)) unexpected("«وإن» أو «وإلا»");
     }
+    for (int i = 0; i < checks; i++) checked[i]->fault = MAY_FAIL; /* لا يبقى الفحص بعد جملته */
+    narrowed = saved;
     s->ends_sentence = true;
     return s;
 }
@@ -1261,6 +1621,11 @@ static bool is_verb(const Token *t) {
 /* أهي جملة اسمية تعرّف شيئًا؟ ما سبق فيها «هو» أو «إن» فعلًا فهي تعريف، وما خلا من الفعل كذلك. */
 static bool declarative(const Token *t) {
     if (t->kind != T_WORD || is_reserved(t)) return false;
+    const Procedure *p = procedure_at(t, 0, true);
+    if (p && !sees(t, p->start)) { /* إجراء في ملف لم يُستعمل */
+        const char *path = path_from(t->span.file, p->start->span.file);
+        fail(t->span, MUHAL, "«%.*s» إجراء في «%s»، ولم يستعمله هذا الملف. اكتبْ في أوله: يستعملُ هذا الملفُّ «%s».", WORD(t), path, path);
+    }
     for (; t->kind != T_PERIOD && t->kind != T_END; t++) {
         if (is_definition_word(t)) return true;
         if (is_verb(t)) return false;
@@ -1278,7 +1643,7 @@ static Symbol *param_symbol(const Token *t, int drop) {
     Name plain = n;
     plain.definite = false;
     for (Record *r = records; r; r = r->next)
-        if (same_name(&plain, r->name)) s->type = r->type;
+        if (same_name(&plain, r->name) && sees(t, r->start)) s->type = r->type;
     return s;
 }
 
@@ -1309,9 +1674,14 @@ static void check_new_definition(const Definition *d, const Token *at) {
             memcpy(n.letters, a->letters, sizeof(Letter) * (size_t)a->count);
             clash &= look_alike(&n, b) && a->definite == b->definite;
         }
+        if (clash && o->start->span.file != at->span.file)
+            fail(at->span, MULBIS, "«%.*s» عُرّف من قبل في «%s»، والاسم الواحد تعريف واحد في البرنامج كله، فغيّر أحدهما",
+                 WORD(at), path_from(at->span.file, o->start->span.file));
         if (clash) fail(at->span, MUHAL, "«%.*s» عُرّف من قبل", WORD(at));
     }
 }
+
+static bool returns_error(const Token *t);
 
 /* صدر التعريف: الاسم والمعطى. يُقرأ قبل الأجسام ليُستدعى التعريف قبل موضعه. */
 static Definition *parse_head(void) {
@@ -1328,7 +1698,9 @@ static Definition *parse_head(void) {
         d->params[0] = param_symbol(tok, 0);
         d->param_count = 1;
         tok++;
+        any_unit = true;
         if (adjective_at(tok, &negated, &feminine, &alif)) fail(tok->span, MUHAL, "«%.*s» عُرّفت من قبل", WORD(tok));
+        any_unit = false;
         check_ending(tok, RAF, INDEFINITE, false);
         Name n = read_name(tok, false, false);
         feminine = n.letters[n.count - 1].cp == TA_MARBUTA;
@@ -1396,6 +1768,7 @@ static Definition *parse_head(void) {
     }
     check_new_definition(d, first);
     d->body = tok;
+    d->fallible = d->kind == D_VALUE && returns_error(tok);
     while (tok->kind != T_PERIOD && tok->kind != T_END) tok++;
     if (tok->kind == T_END) fail(tok->span, QABIH, "لم تُختم الجملة الأخيرة بنقطة");
     d->end = ++tok;
@@ -1403,7 +1776,44 @@ static Definition *parse_head(void) {
     return d;
 }
 
+/* قيمة فرع من التعريف، ومنها «خطأٌ «…»»، و«خطأٌ» وحده ينقل خطأً فُحص في شرطه. */
+static Expr *branch_value(const Definition *d, const Branch *b) {
+    if (!word_is(tok, 0, "خَطَأ")) return parse_expr(RAF);
+    if (!d->fallible) fail(tok->span, QABIH, "«خطأ» هنا لا يُفهم ناتجًا للتعريف، فاكتبه في أول القيمة: خطأٌ «…»");
+    Expr *e = new_expr(E_ERROR, new_type(), tok->span);
+    check_ending(tok, RAF, INDEFINITE, false);
+    tok++;
+    if (tok->kind != T_PERIOD && tok->kind != T_COMMA && !if_at(tok, 0)) {
+        e->left = parse_expr(RAF);
+        if (!unify(e->left->type, &TEXT))
+            fail(e->left->span, MUHAL, "سبب الخطأ نص يقرؤه المستعمل، وهذا %s، مثل: خطأٌ «القائمة خالية»", type_name(e->left->type));
+    } else {
+        const Expr *c = b->condition;
+        if (!c || c->kind != E_IS_ERROR || !c->left->may_fail)
+            fail(e->span, MUHAL, "«خطأٌ» بلا سبب ينقل خطأً فُحص في شرطه، مثل «خطأٌ إن كان متوسطُها خطأً». "
+                 "وإلا فاكتبْ سببه نصًّا، مثل: خطأٌ «القائمة خالية»");
+        Expr *reason = new_expr(E_REASON, &TEXT, e->span);
+        reason->left = name_expr(c->name ? c->name : c->left->name, e->span);
+        e->left = reason;
+    }
+    e->span.end = tok[-1].span.end;
+    return e;
+}
+
+/* أفي التعريف قيمة «خطأٌ»؟ تُعرف قبل الأجسام، لأن التعريف قد يُستدعى قبل موضعه. */
+static bool returns_error(const Token *t) {
+    for (const Token *start = t; t->kind != T_PERIOD && t->kind != T_END; t++) {
+        if (t != start && !else_at(t - 1) && t[-1].kind != T_COMMA) continue;
+        const Token *w = t;
+        int skip = has_prefix(w, FA) || has_prefix(w, WAW) ? 1 : 0;
+        if (word_is(w, skip, "هُوَ") || word_is(w, skip, "هِيَ")) { w++; skip = 0; }
+        if (word_is(w, skip, "خَطَأ") || (skip && word_is(w, 0, "خَطَأ"))) return true;
+    }
+    return false;
+}
+
 static void parse_body(Definition *d) {
+    in_definition = true;
     tok = (Token *)d->body;
     symbols = d->param_count == 1 ? d->params[0] : NULL;
     pair = d->param_count == 2 ? d : NULL;
@@ -1429,21 +1839,40 @@ static void parse_body(Definition *d) {
     }
     if (tok->kind == T_PERIOD) unexpected("خبر للمبتدأ");
     bool otherwise = false;
+    Narrowed *saved = narrowed;
     for (;;) {
         skip_pronoun(d->head, 0);
         Branch *b = allocate(sizeof *b);
-        b->value = parse_expr(RAF);
+        /* يُقرأ الشرط قبل القيمة التي تسبقه، فيُعرف في القيمة ما فحصه: «صفرٌ إن كان متوسطُها خطأً». */
+        Token *value = tok, *condition = tok, *after = NULL;
+        while (condition->kind != T_PERIOD && condition->kind != T_END && !else_at(condition) && !if_at(condition, 0))
+            condition++;
+        Symbol *x = NULL;
+        if (if_at(condition, 0)) {
+            tok = condition;
+            b->condition = parse_if(0);
+            x = begin_check(b->condition);
+            after = tok;
+            tok = value;
+        }
+        b->value = branch_value(d, b);
+        if (after) {
+            if (tok != condition) unexpected("«إن» وشرطها، أو نقطة");
+            tok = after;
+        }
+        if (x) x->fault = SAFE; /* ما بعد هذه القيمة لا يبلغه إلا السليم */
         if (!unify(d->type, b->value->type)) fail(b->value->span, MUHAL, "نواتج التعريف مختلفة النوع: عدد ونص");
         *tail = b;
         tail = &b->next;
-        if (if_at(tok, 0)) b->condition = parse_if(0);
         if (tok->kind == T_COMMA) tok++;
         if (!b->condition) {
             if (tok->kind != T_PERIOD) unexpected("نقطة تختم التعريف");
+            narrowed = saved;
             return;
         }
         if (tok->kind == T_PERIOD) {
             if (!otherwise) fail(tok->span, QABIH, "تعريف القيمة المشروط يحتاج إلى «وإلا» تبيّن قيمته في غير ذلك");
+            narrowed = saved;
             return;
         }
         if (else_at(tok)) {
@@ -1456,6 +1885,82 @@ static void parse_body(Definition *d) {
         if (!waw_at(tok)) unexpected("«وإلا» أو «و» وقيمة أخرى");
         strip_prefix();
     }
+}
+
+/* ---- الإجراءات (التصميم ٤-٩) ---- */
+
+static bool procedure_head_at(const Token *t) { return word_is(t, 0, "إِذَا") && word_is(t + 1, 0, "قِيل"); }
+
+static bool is_return(const Token *t) { return word_is(t, 0, "أَرْجِعْ") || ((has_prefix(t, FA) || has_prefix(t, WAW)) && word_is(t, 1, "أَرْجِعْ")); }
+
+/* «إذا قيل حيِّ الضيفَ فـ…»: الفعل والمعطيات. يُقرأ قبل كل شيء، فالفعل يُعرف أمرًا في كل الجمل. */
+static Procedure *parse_procedure_head(void) {
+    Procedure *p = allocate(sizeof *p);
+    p->start = tok;
+    tok += 2;
+    StmtKind kind;
+    bool feminine;
+    if (verb_at(tok, 0, &kind, &feminine) && kind != S_CALL)
+        fail(tok->span, MUHAL, "«%.*s» فعل في اللغة، فاختر للإجراء فعلًا آخر", WORD(tok));
+    if (tok->kind != T_WORD || is_reserved(tok)) unexpected("فعل أمر يسمّي الإجراء بعد «إذا قيل»، مثل «حيِّ»");
+    if (procedure_at(tok, 0, true)) fail(tok->span, MUHAL, "«%.*s» عُرّف إجراءً من قبل", WORD(tok));
+    if (tok->count > MAX_WORD) fail(tok->span, QABIH, "الفعل أطول مما يُدعم");
+    memcpy(p->verb, tok->letters, sizeof(Letter) * (size_t)tok->count);
+    p->verb_count = tok->count;
+    p->verb[p->verb_count - 1].marks &= (uint16_t)~VOWELS;
+    tok++;
+    while (tok->kind == T_WORD && !has_prefix(tok, FA) && p->param_count < 2) {
+        if (p->param_count) {
+            if (!waw_at(tok)) break;
+            strip_prefix();
+        }
+        if (!starts_with_al(tok) || has_tanwin(tok)) unexpected("معطى معرّف بـ«ال»، مثل «الضيفَ»");
+        check_ending(tok, NASB, DEFINITE, false);
+        Name n = read_name(tok, true, false);
+        if (p->param_count && same_name(&n, p->params[0])) fail(tok->span, MUHAL, "«%.*s» ذُكر مرتين", WORD(tok));
+        p->params[p->param_count] = new_symbol(&n, new_type(), false);
+        p->params[p->param_count]->open = !p->params[p->param_count]->feminine;
+        p->param_count++;
+        tok++;
+    }
+    if (!has_prefix(tok, FA)) unexpected("جسم الإجراء مقرونًا بالفاء، مثل «فاكتبْ»");
+    p->body_start = tok;
+    for (const Token *t = tok; t->kind != T_PERIOD && t->kind != T_END; t++)
+        if (is_return(t)) p->result = new_type();
+    while (tok->kind != T_PERIOD && tok->kind != T_END) tok++;
+    if (tok->kind == T_END) fail(tok->span, QABIH, "لم تُختم الجملة الأخيرة بنقطة");
+    p->end = ++tok;
+    p->id = ++procedure_count;
+    return p;
+}
+
+static void collect_locals(Procedure *p) {
+    int n = p->param_count;
+    for (const Stmt *s = p->body; s; s = s->next) n += s->kind == S_LET;
+    p->locals = allocate(sizeof(Symbol *) * (size_t)(n ? n : 1));
+    for (int i = 0; i < p->param_count; i++) p->locals[p->local_count++] = p->params[i];
+    for (const Stmt *s = p->body; s; s = s->next)
+        if (s->kind == S_LET) p->locals[p->local_count++] = s->name;
+}
+
+/* الجسم جملة واحدة، ولا يرى إلا معطياته وما أُعلن فيه. */
+static void parse_procedure_body(Procedure *p) {
+    tok = (Token *)p->body_start;
+    symbols = NULL;
+    for (int i = 0; i < p->param_count; i++) {
+        p->params[i]->next = symbols;
+        symbols = p->params[i];
+    }
+    current_procedure = p;
+    p->body = parse_commands(1, false);
+    current_procedure = NULL;
+    for (Stmt *s = p->body; s; s = s->next) {
+        s->ends_sentence = false; /* ما يكتبه جزء من سطر من استدعاه */
+        if (s->kind == S_RETURN && s->next)
+            fail(s->span, QABIH, "«أرجِعْ» آخر أمر في الإجراء، فانقلها إلى آخره");
+    }
+    collect_locals(p);
+    symbols = NULL;
 }
 
 /* أسماء نكرة بينها الواو إلى النقطة: «اسمٌ وعمرٌ.» */
@@ -1513,12 +2018,40 @@ Program *parse(Token *tokens) {
     symbols = NULL;
     definitions = NULL;
     pair = NULL;
+    narrowed = NULL;
+    fallible_ok = in_definition = by_pronoun = false;
     dual_param = NULL;
     records = NULL;
+    procedures = current_procedure = NULL;
+    procedure_count = 0;
     Record **record_tail = &records;
     Program *program = allocate(sizeof *program);
     Definition **tail = &program->definitions;
+    /* الإجراءات أولًا، لأن أفعالها تفرّق الأمر من التعريف في كل جملة. */
+    Procedure **procedure_tail = &program->procedures;
     for (tok = tokens; tok->kind != T_END;) {
+        if (procedure_head_at(tok)) {
+            *procedure_tail = parse_procedure_head();
+            if (!procedures) procedures = *procedure_tail;
+            procedure_tail = &(*procedure_tail)->next;
+            continue;
+        }
+        while (tok->kind != T_PERIOD && tok->kind != T_END) tok++;
+        if (tok->kind == T_PERIOD) tok++;
+    }
+    const Procedure *next_procedure = program->procedures;
+    for (tok = tokens; tok->kind != T_END;) {
+        if (next_procedure && tok == next_procedure->start) {
+            tok = (Token *)next_procedure->end;
+            next_procedure = next_procedure->next;
+            continue;
+        }
+        if (word_is(tok, 0, "يَسْتَعْمِل")) { /* «يستعملُ هذا الملفُّ «…».»: حلّها load_program */
+            if (!units_loaded) fail(tok->span, MUHAL, "لا يُستعمل ملف آخر في التشغيل من نص، فشغّل البرنامج من ملف");
+            while (tok->kind != T_PERIOD && tok->kind != T_END) tok++;
+            if (tok->kind == T_PERIOD) tok++;
+            continue;
+        }
         if (record_decl_at(tok)) {
             *record_tail = parse_record_decl();
             record_tail = &(*record_tail)->next;
@@ -1535,12 +2068,20 @@ Program *parse(Token *tokens) {
         if (tok->kind == T_PERIOD) tok++;
     }
     for (Definition *d = program->definitions; d; d = d->next) parse_body(d);
+    in_definition = false;
+    for (Procedure *p = program->procedures; p; p = p->next) parse_procedure_body(p);
+    next_procedure = program->procedures;
     symbols = NULL;
     pair = NULL;
     tok = tokens;
     Stmt **commands = &program->commands;
     const Definition *next = program->definitions;
     while (tok->kind != T_END) {
+        if (next_procedure && tok == next_procedure->start) {
+            tok = (Token *)next_procedure->end;
+            next_procedure = next_procedure->next;
+            continue;
+        }
         if (next && tok == next->start) {
             tok = (Token *)next->end;
             next = next->next;
@@ -1549,6 +2090,14 @@ Program *parse(Token *tokens) {
         const Record *r = records;
         while (r && r->start != tok) r = r->next;
         if (r) { tok = (Token *)r->end; continue; }
+        if (word_is(tok, 0, "يَسْتَعْمِل")) {
+            while (tok->kind != T_PERIOD) tok++;
+            tok++;
+            continue;
+        }
+        if (tok->span.file->unit != main_unit)
+            fail(tok->span, MUHAL, "«%s» ملف مستعمَل، فلا أوامر فيه: الاستعمال خبر لا أثر له. "
+                 "انقل هذا الأمر إلى الملف الذي يُشغَّل", strrchr(tok->span.file->path, '/') ? strrchr(tok->span.file->path, '/') + 1 : tok->span.file->path);
         Stmt *s = if_at(tok, 0) ? parse_if_command() : for_at(tok) ? parse_for()
             : while_at(tok) ? parse_while() : parse_commands(0, false);
         *commands = s;
@@ -1572,6 +2121,7 @@ static void print_expr(FILE *out, const Expr *e) {
         [E_FIRST] = "أول", [E_REST] = "باقي", [E_APPEND] = "ألحق", [E_COUNT] = "عدد عناصر",
         [E_GREATER] = "أكبر", [E_LESS] = "أصغر", [E_AT_LEAST] = "لا يقل", [E_AT_MOST] = "لا يزيد",
         [E_EQUAL] = "يساوي", [E_NOT_EQUAL] = "لا يساوي", [E_IS_NOT] = "ليس",
+        [E_ERROR] = "خطأ", [E_REASON] = "سبب", [E_READ_FILE] = "اقرأ", [E_PERFORM] = "ناتج",
     };
     switch (e->kind) {
     case E_NUMBER: fprintf(out, "%lld", (long long)e->number); return;
@@ -1589,6 +2139,11 @@ static void print_expr(FILE *out, const Expr *e) {
         return;
     case E_FIELD: fprintf(out, "(%s", symbol_text(e->record->fields[e->field])); break;
     case E_EMPTY: fputs(e->number ? "(غير خالية" : "(خالية", out); break;
+    case E_PERFORM: fprintf(out, "(ناتج %s", verb_text(e->procedure)); break;
+    case E_IS_ERROR:
+        fputs("(خطأ؟", out);
+        if (e->name) fprintf(out, " %s#%d", symbol_text(e->name), e->name->id);
+        break;
     case E_IS_NOT:
         fprintf(out, "(%s ", names[e->kind]);
         print_definition_name(out, e->definition);
@@ -1601,7 +2156,7 @@ static void print_expr(FILE *out, const Expr *e) {
 }
 
 static void print_commands(FILE *out, const Stmt *s, int depth) {
-    static const char *const names[] = {"اكتب", "أعلن", "زد", "أنقص"};
+    static const char *const names[] = {"اكتب", "أعلن", "زد", "أنقص", [S_APPEND_FILE] = "أضف", [S_RETURN] = "أرجع"};
     for (; s; s = s->next) {
         for (int i = 0; i < depth; i++) fputs("  ", out);
         if (s->kind == S_IF) {
@@ -1634,7 +2189,19 @@ static void print_commands(FILE *out, const Stmt *s, int depth) {
             fputs(").\n", out);
             continue;
         }
+        if (s->kind == S_CALL) {
+            fprintf(out, "(%s", verb_text(s->procedure));
+            if (s->value) { fputc(' ', out); print_expr(out, s->value); }
+            if (s->limit) { fputc(' ', out); print_expr(out, s->limit); }
+            fputs(s->ends_sentence ? ").\n" : ")\n", out);
+            continue;
+        }
         fprintf(out, "(%s ", names[s->kind]);
+        if (s->file) {
+            fputs(s->kind == S_APPEND_FILE ? "إلى " : "في ", out);
+            print_expr(out, s->file);
+            fputc(' ', out);
+        }
         if (s->name) fprintf(out, "%s#%d ", symbol_text(s->name), s->name->id);
         print_expr(out, s->value);
         fputs(s->ends_sentence ? ").\n" : ")\n", out);
@@ -1642,6 +2209,14 @@ static void print_commands(FILE *out, const Stmt *s, int depth) {
 }
 
 void print_tree(FILE *out, const Program *program) {
+    for (const Procedure *p = program->procedures; p; p = p->next) {
+        fprintf(out, "(إجراء %s (", verb_text(p));
+        for (int i = 0; i < p->param_count; i++)
+            fprintf(out, "%s%s#%d", i ? " " : "", symbol_text(p->params[i]), p->params[i]->id);
+        fputs(")\n", out);
+        print_commands(out, p->body, 1);
+        fputs(").\n", out);
+    }
     for (const Definition *d = program->definitions; d; d = d->next) {
         fputs(d->kind == D_ADJECTIVE ? "(صفة " : "(عرّف ", out);
         print_definition_name(out, d);

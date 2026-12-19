@@ -31,11 +31,13 @@ typedef struct {
     const char *path;
     char *text;
     size_t len;
+    int unit; /* رقم الملف بين ملفات البرنامج */
 } Source;
 
 typedef struct {
     size_t start, end; /* موضع الكلمة في الملف بالبايت */
     int line;
+    const Source *file;
 } Span;
 
 /* أصناف الخطأ في القسم ٧ من وثيقة التصميم. */
@@ -75,6 +77,17 @@ typedef struct {
 
 Token *lex(void);
 
+/* ---- الملفات المستعملة (التصميم ٤-٨) ---- */
+
+/* يقرأ الملف وما يستعمله، ويعيد كلماتها متصلة: المستعمَل أولًا، والملف المشغَّل آخرًا. */
+Token *load_program(const char *path);
+/* يُعدّ للتشغيل من نص، حيث لا ملفات تُستعمل. */
+void load_text(void);
+extern bool units_loaded; /* قرأ load_program الملفات، فجمل الاستعمال قد حُلّت */
+extern int main_unit;
+/* أيرى الملف from تعريفات الملف to؟ */
+bool unit_sees(int from, int to);
+
 /* ---- الكلمات ---- */
 
 typedef enum { RAF, NASB, JARR } Case;
@@ -88,7 +101,7 @@ bool has_prefix(const Token *t, uint32_t cp);
 void check_ending(const Token *t, Case wanted, State state, bool alif);
 void check_jussive(const Token *t);
 /* نص الكلمة كما كتبها المبرمج. */
-#define WORD(t) (int)((t)->span.end - (t)->span.start), source.text + (t)->span.start
+#define WORD(t) (int)((t)->span.end - (t)->span.start), (t)->span.file->text + (t)->span.start
 
 /* يقرأ عددًا مكتوبًا بالكلمات من at، ويعيد عدد الكلمات المقروءة أو صفرًا. */
 int read_number_words(const Token *at, Case wanted, int64_t *value);
@@ -109,11 +122,16 @@ typedef struct TypeVar {
 
 Type type_of(TypeVar *t);
 
+/* حال القيمة التي قد تكون خطأً، في موضع من البرنامج. */
+typedef enum { SAFE, MAY_FAIL, FAILED } Fault;
+
 typedef struct Symbol {
     Letter *letters; /* بلا أل ولا إعراب */
     int count;
     bool definite, feminine;
     bool open; /* لم يُعرف جنسه بعد، كمعطى بلا تاء */
+    bool fallible;  /* قيمته قد تكون خطأً، كما أُعلن */
+    Fault fault;    /* حاله الآن في الشرط: لم يُفحص، أو خطأ، أو سليم */
     TypeVar *type;
     int id;
     struct Symbol *next;
@@ -123,10 +141,17 @@ typedef enum {
     E_NUMBER, E_TEXT, E_NAME, E_MULTIPLY, E_ADD, E_SUBTRACT, E_REMAINDER, E_NEGATE, E_CALL, E_JOIN, E_LETTERS,
     E_LIST, E_FIRST, E_REST, E_EMPTY, E_APPEND, E_COUNT, E_RECORD, E_FIELD,
     /* الشروط */
-    E_GREATER, E_LESS, E_AT_LEAST, E_AT_MOST, E_EQUAL, E_NOT_EQUAL, E_IS, E_IS_NOT
+    E_GREATER, E_LESS, E_AT_LEAST, E_AT_MOST, E_EQUAL, E_NOT_EQUAL, E_IS, E_IS_NOT,
+    /* الخطأ: «خطأٌ «…»» و«إن كان … خطأً» و«سببُه» */
+    E_ERROR, E_IS_ERROR, E_REASON,
+    /* «مقروءًا من الملفِّ «…»»: نص أو خطأ */
+    E_READ_FILE,
+    /* «ناتجَ اجمعْ ٣ و٤»: ناتج إجراء */
+    E_PERFORM
 } ExprKind;
 
 struct Definition;
+struct Procedure;
 
 typedef struct Expr {
     ExprKind kind;
@@ -137,11 +162,14 @@ typedef struct Expr {
     size_t text_len;
     Symbol *name;
     struct Definition *definition; /* للاستدعاء والصفة */
+    struct Procedure *procedure;   /* لناتج الإجراء */
     struct Expr *left, *right;
     struct Expr **items;   /* عناصر القائمة، وحقول السجل بترتيبها */
     int item_count;
     struct Record *record;
     int field;
+    bool may_fail; /* قد يكون خطأً: لا يُستعمل حتى يُفحص */
+    bool unwrap;   /* اسم قد يكون خطأً، وقد ثبت هنا أنه سليم */
 } Expr;
 
 /* «للشخصِ اسمٌ وعمرٌ.» */
@@ -179,12 +207,13 @@ typedef struct Definition {
     int param_count;
     TypeVar *type;
     Branch *branches;
+    bool fallible;       /* أحد نواتجه «خطأٌ» */
     const Token *start, *body, *end;
     int id;
     struct Definition *next;
 } Definition;
 
-typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE } StmtKind;
+typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE, S_APPEND_FILE, S_CALL, S_RETURN } StmtKind;
 
 typedef struct Stmt {
     StmtKind kind;
@@ -194,12 +223,30 @@ typedef struct Stmt {
     Expr *limit;         /* آخر المدى في «لكل» */
     struct Stmt *body;   /* جسم التكرار */
     Branch *branches;
+    Expr *file;          /* «اكتبْ … في الملفِّ «…»» و«أضِفْ … إلى الملفِّ «…»» */
+    struct Procedure *procedure; /* «حيِّ «أحمد»»: المعطيان في value وlimit */
     bool ends_sentence;
     struct Stmt *next;
 } Stmt;
 
+/* «إذا قيل حيِّ الضيفَ فاكتبْ …» (التصميم ٤-٩). */
+typedef struct Procedure {
+    Letter verb[MAX_WORD]; /* الفعل بلا حركة آخره */
+    int verb_count;
+    Symbol *params[2];
+    int param_count;
+    Stmt *body;
+    TypeVar *result;      /* نوع ما يُرجعه، أو NULL */
+    Symbol **locals;      /* المعطيات وما أُعلن في الجسم، ليُحفظ في الاستدعاء الذاتي */
+    int local_count;
+    const Token *start, *body_start, *end;
+    int id;
+    struct Procedure *next;
+} Procedure;
+
 typedef struct {
     Definition *definitions;
+    Procedure *procedures;
     Stmt *commands;
 } Program;
 
