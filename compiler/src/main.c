@@ -14,11 +14,29 @@ extern char **environ;
 
 static const char usage[] =
     "الاستعمال:\n"
-    "  yasin run   ملف.يس           ترجمة وتشغيل\n"
-    "  yasin eval  ملف.يس           تشغيل مباشر بلا مترجم C\n"
-    "  yasin build ملف.يس [-o ناتج] ترجمة إلى ملف تنفيذي\n"
-    "  yasin emit-c ملف.يس          عرض كود C المولَّد\n"
-    "  yasin tree  ملف.يس           عرض شجرة الإسناد\n";
+    "  yasin شغّل  ملف.يس            ترجمة وتشغيل\n"
+    "  yasin نفّذ  ملف.يس            تشغيل مباشر بلا مترجم C\n"
+    "  yasin ابنِ  ملف.يس [-o ناتج]  ترجمة إلى ملف تنفيذي\n"
+    "  yasin سي    ملف.يس            عرض كود C المولَّد\n"
+    "  yasin شجرة  ملف.يس            عرض شجرة الإسناد\n"
+    "والأسماء الإنجليزية run وeval وbuild وemit-c وtree مقبولة أيضًا.\n";
+
+/* اسم الأمر بلا تشكيل، فـ«شغّل» و«شغل» سواء. */
+static const char *command_name(const char *arg) {
+    static const char *const names[][2] = {
+        {"شغل", "run"}, {"نفذ", "eval"}, {"ابن", "build"}, {"سي", "emit-c"}, {"شجرة", "tree"},
+    };
+    char *plain = join(arg, ""), *out = plain;
+    for (const char *p = arg; *p;) {
+        unsigned char a = (unsigned char)p[0], b = (unsigned char)p[1];
+        if (a == 0xD9 && b >= 0x8B && b <= 0x92) { p += 2; continue; } /* الحركات */
+        *out++ = *p++;
+    }
+    *out = '\0';
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!strcmp(plain, names[i][0])) return names[i][1];
+    return arg;
+}
 
 static void read_source(const char *path) {
     size_t n = strlen(path), ext = strlen(".يس");
@@ -142,9 +160,10 @@ int main(int argc, char **argv) {
         fputs(usage, stdout);
         return 0;
     }
-    bool with_output = argc == 5 && !strcmp(argv[1], "build") && !strcmp(argv[3], "-o");
+    if (argc < 2) { fputs(usage, stderr); return 2; }
+    const char *command = command_name(argv[1]);
+    bool with_output = argc == 5 && !strcmp(command, "build") && !strcmp(argv[3], "-o");
     if (argc != 3 && !with_output) { fputs(usage, stderr); return 2; }
-    const char *command = argv[1];
     bool is_build = !strcmp(command, "build"), is_run = !strcmp(command, "run");
     bool is_c = !strcmp(command, "emit-c"), is_tree = !strcmp(command, "tree");
     bool is_eval = !strcmp(command, "eval");

@@ -7,11 +7,19 @@
 #define ERRORS (yasin_errors ? yasin_errors : stderr)
 #include <string.h>
 
-typedef struct {
+typedef struct Value {
     int64_t number;
     const char *text;
     size_t len;
+    struct Value *items; /* عناصر القائمة أو حقول السجل */
+    size_t count;
 } Value;
+
+static Value *new_values(size_t n) {
+    Value *items = malloc(sizeof(Value) * (n ? n : 1));
+    if (!items) fatal("نفدت الذاكرة");
+    return items;
+}
 
 static Value *values; /* قيمة كل اسم، برقمه */
 static int capacity;
@@ -124,6 +132,29 @@ static Value eval(const Expr *e) {
         v.len = a.len + b.len;
         break;
     }
+    case E_LIST: case E_RECORD:
+        v.items = new_values((size_t)e->item_count);
+        v.count = (size_t)e->item_count;
+        for (int i = 0; i < e->item_count; i++) v.items[i] = eval(e->items[i]);
+        break;
+    case E_FIRST: case E_REST: {
+        Value list = eval(e->left);
+        if (!list.count) stop(e->span.line, e->kind == E_FIRST ? "القائمة خالية، فلا أول لها" : "القائمة خالية، فلا باقي لها");
+        if (e->kind == E_FIRST) v = list.items[0];
+        else { v.items = list.items + 1; v.count = list.count - 1; }
+        break;
+    }
+    case E_EMPTY: v.number = (eval(e->left).count == 0) != (e->number != 0); break;
+    case E_COUNT: v.number = (int64_t)eval(e->left).count; break;
+    case E_APPEND: {
+        Value list = eval(e->left), item = eval(e->right);
+        v.items = new_values(list.count + 1);
+        if (list.count) memcpy(v.items, list.items, sizeof(Value) * list.count);
+        v.items[list.count] = item;
+        v.count = list.count + 1;
+        break;
+    }
+    case E_FIELD: v = eval(e->left).items[e->field]; break;
     case E_LETTERS: {
         Value t = eval(e->left);
         for (size_t i = 0; i < t.len; i++) {
@@ -184,6 +215,14 @@ static void run_block(const Stmt *s) {
                 if (!b->condition || eval(b->condition).number) { run_block(b->body); break; }
             break;
         case S_FOR: {
+            if (!s->limit) {
+                Value list = eval(s->value);
+                for (size_t i = 0; i < list.count; i++) {
+                    *slot(s->name) = list.items[i];
+                    run_block(s->body);
+                }
+                break;
+            }
             int64_t first = eval(s->value).number, last = eval(s->limit).number;
             for (int64_t i = first; i <= last; i++) {
                 *slot(s->name) = (Value){.number = i};

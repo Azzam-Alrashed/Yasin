@@ -62,6 +62,50 @@ static inline int64_t ys_remainder(int64_t a, int64_t b, int line) {
     return r < 0 ? (b < 0 ? r - b : r + b) : r;
 }
 
+typedef union ys_item ys_item;
+typedef struct {
+    ys_item *items;
+    size_t len;
+} ys_list;
+union ys_item {
+    int64_t number;
+    ys_text text;
+    ys_list list;
+    ys_item *record;
+};
+
+/* القوائم والسجلات لا تُحرَّر بعد، حتى يأتي نظام الملكية. */
+static ys_item *ys_items(size_t n) {
+    ys_item *items = malloc(sizeof(ys_item) * (n ? n : 1));
+    if (!items) { fputs("خطأ تشغيل: نفدت الذاكرة\n", stderr); exit(1); }
+    return items;
+}
+
+static ys_list ys_list_of(size_t n, const ys_item *given) {
+    ys_item *items = ys_items(n);
+    memcpy(items, given, sizeof(ys_item) * n);
+    return (ys_list){items, n};
+}
+
+static ys_item *ys_record_of(size_t n, const ys_item *given) { return ys_list_of(n, given).items; }
+
+static ys_item ys_first(ys_list list, int line) {
+    if (!list.len) ys_stop(line, "القائمة خالية، فلا أول لها");
+    return list.items[0];
+}
+
+static ys_list ys_rest(ys_list list, int line) {
+    if (!list.len) ys_stop(line, "القائمة خالية، فلا باقي لها");
+    return (ys_list){list.items + 1, list.len - 1};
+}
+
+static ys_list ys_append(ys_list list, ys_item item) {
+    ys_item *items = ys_items(list.len + 1);
+    memcpy(items, list.items, sizeof(ys_item) * list.len);
+    items[list.len] = item;
+    return (ys_list){items, list.len + 1};
+}
+
 /* النصوص الموصولة لا تُحرَّر بعد، حتى يأتي نظام الملكية. */
 static ys_text ys_join(ys_text a, ys_text b) {
     char *bytes = malloc(a.len + b.len + 1);

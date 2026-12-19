@@ -5,7 +5,24 @@
 
 extern const char runtime_source[];
 
-static const char *c_type(TypeVar *t) { return type_of(t) == TYPE_TEXT ? "ys_text" : "int64_t"; }
+static const char *c_type(TypeVar *t) {
+    switch (type_of(t)) {
+    case TYPE_TEXT: return "ys_text";
+    case TYPE_LIST: return "ys_list";
+    case TYPE_RECORD: return "ys_item *";
+    default: return "int64_t";
+    }
+}
+
+/* حقل ys_item الذي يحمل قيمة من هذا النوع. */
+static const char *member(TypeVar *t) {
+    switch (type_of(t)) {
+    case TYPE_TEXT: return "text";
+    case TYPE_LIST: return "list";
+    case TYPE_RECORD: return "record";
+    default: return "number";
+    }
+}
 
 static void emit_expr(FILE *out, const Expr *e);
 
@@ -49,6 +66,48 @@ static void emit_expr(FILE *out, const Expr *e) {
             fputc(')', out);
         } else emit_expr(out, e->right);
         fputc(')', out);
+        break;
+    case E_LIST: case E_RECORD:
+        if (!e->item_count) { fputs("((ys_list){0})", out); break; }
+        fprintf(out, "%s(%d, (ys_item[]){", e->kind == E_LIST ? "ys_list_of" : "ys_record_of", e->item_count);
+        for (int i = 0; i < e->item_count; i++) {
+            fprintf(out, "%s{.%s = ", i ? ", " : "", member(e->items[i]->type));
+            emit_expr(out, e->items[i]);
+            fputc('}', out);
+        }
+        fputs("})", out);
+        break;
+    case E_FIRST:
+        fputs("ys_first(", out);
+        emit_expr(out, e->left);
+        fprintf(out, ", %d).%s", e->span.line, member(e->type));
+        break;
+    case E_REST:
+        fputs("ys_rest(", out);
+        emit_expr(out, e->left);
+        fprintf(out, ", %d)", e->span.line);
+        break;
+    case E_EMPTY:
+        fputs("((", out);
+        emit_expr(out, e->left);
+        fprintf(out, ").len %s 0)", e->number ? "!=" : "==");
+        break;
+    case E_COUNT:
+        fputs("(int64_t)(", out);
+        emit_expr(out, e->left);
+        fputs(").len", out);
+        break;
+    case E_APPEND:
+        fputs("ys_append(", out);
+        emit_expr(out, e->left);
+        fprintf(out, ", (ys_item){.%s = ", member(e->right->type));
+        emit_expr(out, e->right);
+        fputs("})", out);
+        break;
+    case E_FIELD:
+        fputc('(', out);
+        emit_expr(out, e->left);
+        fprintf(out, ")[%d].%s", e->field, member(e->type));
         break;
     case E_LETTERS:
         fputs("ys_letter_count(", out);
@@ -131,6 +190,19 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
             fputc('\n', out);
             break;
         case S_FOR:
+            if (!s->limit) { /* «لكلِّ عددٍ في الأعدادِ» */
+                fputs("for (ys_list ys_l = ", out);
+                emit_expr(out, s->value);
+                fputs("; ys_l.len; ys_l.items++, ys_l.len--) {\n", out);
+                indent(out, depth + 1);
+                fprintf(out, "%s n%d = ys_l.items[0].%s;\n", c_type(s->name->type), s->name->id, member(s->name->type));
+                indent(out, depth + 1);
+                fprintf(out, "(void)n%d;\n", s->name->id);
+                emit_block(out, s->body, depth + 1);
+                indent(out, depth);
+                fputs("}\n", out);
+                break;
+            }
             /* عدّاد خفي، فلا يتجاوز آخرَ المدى ولا يفيض إن كان أكبر عدد. */
             fputs("for (int64_t ys_i = ", out);
             emit_expr(out, s->value);

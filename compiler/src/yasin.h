@@ -95,12 +95,16 @@ int read_number_words(const Token *at, Case wanted, int64_t *value);
 
 /* ---- شجرة الإسناد ---- */
 
-typedef enum { TYPE_UNKNOWN, TYPE_NUMBER, TYPE_TEXT } Type;
+typedef enum { TYPE_UNKNOWN, TYPE_NUMBER, TYPE_TEXT, TYPE_LIST, TYPE_RECORD } Type;
 
 /* نوع يُستنتج: يُربط بغيره حتى يُعرف. */
+struct Record;
+
 typedef struct TypeVar {
     struct TypeVar *link;
     Type type;
+    struct TypeVar *element; /* للقائمة */
+    struct Record *record;   /* للسجل */
 } TypeVar;
 
 Type type_of(TypeVar *t);
@@ -117,6 +121,7 @@ typedef struct Symbol {
 
 typedef enum {
     E_NUMBER, E_TEXT, E_NAME, E_MULTIPLY, E_ADD, E_SUBTRACT, E_REMAINDER, E_NEGATE, E_CALL, E_JOIN, E_LETTERS,
+    E_LIST, E_FIRST, E_REST, E_EMPTY, E_APPEND, E_COUNT, E_RECORD, E_FIELD,
     /* الشروط */
     E_GREATER, E_LESS, E_AT_LEAST, E_AT_MOST, E_EQUAL, E_NOT_EQUAL, E_IS, E_IS_NOT
 } ExprKind;
@@ -133,7 +138,23 @@ typedef struct Expr {
     Symbol *name;
     struct Definition *definition; /* للاستدعاء والصفة */
     struct Expr *left, *right;
+    struct Expr **items;   /* عناصر القائمة، وحقول السجل بترتيبها */
+    int item_count;
+    struct Record *record;
+    int field;
 } Expr;
+
+/* «للشخصِ اسمٌ وعمرٌ.» */
+enum { MAX_FIELDS = 16 };
+typedef struct Record {
+    Symbol *name; /* بلا أل */
+    Symbol *fields[MAX_FIELDS];
+    TypeVar *types[MAX_FIELDS];
+    int count;
+    TypeVar *type;
+    const Token *start, *end;
+    struct Record *next;
+} Record;
 
 struct Stmt;
 
