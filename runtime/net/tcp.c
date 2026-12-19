@@ -1,4 +1,4 @@
-#include "yasin_net.h"
+#include "internal.h"
 
 #include <errno.h>
 #include <netdb.h>

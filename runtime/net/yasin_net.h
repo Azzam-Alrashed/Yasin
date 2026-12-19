@@ -26,4 +26,66 @@ int yn_send_all(int fd, const void *buf, size_t len, yn_error *err);
 long yn_recv(int fd, void *buf, size_t len, yn_error *err);
 void yn_close(int fd);
 
+/* ---- الخطوة ٩: HTTP ---- */
+
+#define YN_MAX_HEADERS 64
+#define YN_MAX_PARAMS 16
+#define YN_MAX_HEAD (64 * 1024)      /* أقصى طول للسطر الأول والرؤوس */
+#define YN_MAX_BODY (8 * 1024 * 1024) /* أقصى طول للجسم */
+
+typedef struct { const char *name, *value; } yn_pair;
+
+typedef struct {
+    const char *method;  /* GET، POST، … */
+    const char *path;    /* بعد فك الترميز، بلا الاستعلام */
+    const char *query;   /* ما بعد «?» كما هو، أو "" */
+    const char *version; /* HTTP/1.1 */
+    yn_pair headers[YN_MAX_HEADERS];
+    int nheaders;
+    yn_pair params[YN_MAX_PARAMS]; /* من مقاطع المسار مثل /مقال/:رقم */
+    int nparams;
+    const char *body;
+    size_t body_len;
+    char *mem_, *pmem_; /* يملكهما الطلب */
+} yn_request;
+
+typedef struct {
+    int status;
+    char content_type[96];
+    char *body;
+    size_t body_len;
+} yn_response;
+
+/* يحلل طلبًا كاملًا في الذاكرة. يرجع ٠، أو -1 مع السبب. */
+int yn_parse_request(const char *buf, size_t len, yn_request *req, yn_error *err);
+/* يقرأ طلبًا من اتصال ويحلله. */
+int yn_read_request(int fd, yn_request *req, yn_error *err);
+void yn_request_free(yn_request *req);
+/* قيمة رأس بلا اعتبار لحالة الحروف، أو NULL. */
+const char *yn_header(const yn_request *req, const char *name);
+/* قيمة معامل في المسار، أو NULL. */
+const char *yn_param(const yn_request *req, const char *name);
+/* قيمة معامل في الاستعلام بعد فك الترميز، يملكها المستدعي (free)، أو NULL. */
+char *yn_query(const yn_request *req, const char *name);
+/* يفك ترميز %XX و+ في مكانه، ويرجع -1 إن كان الترميز فاسدًا. */
+int yn_url_decode(char *s, int plus_is_space);
+
+/* يضع الرد؛ ينسخ الجسم. */
+void yn_respond(yn_response *res, int status, const char *content_type, const char *body, size_t len);
+void yn_response_free(yn_response *res);
+const char *yn_status_text(int status);
+int yn_send_response(int fd, const yn_response *res, yn_error *err);
+
+typedef void (*yn_handler)(const yn_request *req, yn_response *res, void *ctx);
+typedef struct yn_router yn_router;
+
+yn_router *yn_router_new(void);
+void yn_router_free(yn_router *r);
+/* يضيف طريقًا. المسار يقبل مقاطع «:اسم» ومقطعًا أخيرًا «*». */
+int yn_route(yn_router *r, const char *method, const char *path, yn_handler h, void *ctx, yn_error *err);
+/* يختار الطريق ويستدعيه؛ ٤٠٤ إن لم يوجد المسار، و٤٠٥ إن وُجد بطريقة أخرى. */
+void yn_dispatch(const yn_router *r, yn_request *req, yn_response *res);
+/* يخدم اتصالًا واحدًا: يقرأ طلبًا ويوجهه ويرد ويغلق. */
+int yn_serve_connection(const yn_router *r, int fd, yn_error *err);
+
 #endif

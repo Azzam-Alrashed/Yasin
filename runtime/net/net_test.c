@@ -36,8 +36,106 @@ static void test_tcp(void) {
     CHECK(yn_connect("127.0.0.1", port, &e4) < 0 && e4.reason[0]);
 }
 
+/* يرسل طلبًا خامًا إلى منفذ ويرجع الرد كله. */
+__attribute__((unused)) static char *roundtrip(int port, const char *raw) {
+    yn_error err;
+    int c = yn_connect("127.0.0.1", port, &err);
+    if (c < 0) return NULL;
+    yn_send_all(c, raw, strlen(raw), &err);
+    size_t cap = 1 << 16, len = 0;
+    char *buf = malloc(cap);
+    long n;
+    while ((n = yn_recv(c, buf + len, cap - len - 1, &err)) > 0) len += (size_t)n;
+    buf[len] = 0;
+    yn_close(c);
+    return buf;
+}
+
+static void hello(const yn_request *req, yn_response *res, void *ctx) {
+    (void)req; (void)ctx;
+    yn_respond(res, 200, "text/html; charset=utf-8", "<h1>أهلًا</h1>", strlen("<h1>أهلًا</h1>"));
+}
+
+static void article(const yn_request *req, yn_response *res, void *ctx) {
+    (void)ctx;
+    char buf[256], *q = yn_query(req, "لون");
+    int n = snprintf(buf, sizeof buf, "مقال %s بلون %s", yn_param(req, "رقم"), q ? q : "-");
+    free(q);
+    yn_respond(res, 200, NULL, buf, (size_t)n);
+}
+
+static void echo(const yn_request *req, yn_response *res, void *ctx) {
+    (void)ctx;
+    yn_respond(res, 201, NULL, req->body, req->body_len);
+}
+
+static void test_http_parse(void) {
+    yn_request req;
+    yn_error err = {""};
+    const char *raw = "POST /%D9%85%D9%82%D8%A7%D9%84?a=1&b=%D8%B3+%D8%B5 HTTP/1.1\r\n"
+                      "Host: x\r\ncontent-length: 5\r\nX-Y:  z  \r\n\r\nhello";
+    CHECK(yn_parse_request(raw, strlen(raw), &req, &err) == 0);
+    CHECK(!strcmp(req.method, "POST") && !strcmp(req.path, "/مقال"));
+    CHECK(!strcmp(yn_header(&req, "Content-Length"), "5") && !strcmp(yn_header(&req, "x-y"), "z"));
+    CHECK(req.body_len == 5 && !memcmp(req.body, "hello", 5));
+    char *b = yn_query(&req, "b");
+    CHECK(b && !strcmp(b, "س ص"));
+    free(b);
+    CHECK(yn_query(&req, "c") == NULL);
+    yn_request_free(&req);
+
+    const char *bad[] = {"GET\r\n\r\n", "GET foo HTTP/1.1\r\n\r\n", "GET / FTP/1\r\n\r\n",
+                         "GET /%zz HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\nNoColon\r\n\r\n",
+                         "POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nabc", "GET / HTTP/1.1\r\n"};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        yn_error e = {""};
+        CHECK(yn_parse_request(bad[i], strlen(bad[i]), &req, &e) < 0 && e.reason[0]);
+    }
+}
+
+static void test_http_server(void) {
+    yn_error err = {""};
+    yn_router *r = yn_router_new();
+    CHECK(yn_route(r, "GET", "/", hello, NULL, &err) == 0);
+    CHECK(yn_route(r, "GET", "/مقال/:رقم", article, NULL, &err) == 0);
+    CHECK(yn_route(r, "POST", "/صدى", echo, NULL, &err) == 0);
+    CHECK(yn_route(r, "GET", "/", hello, NULL, &err) < 0 && strstr(err.reason, "من قبل"));
+    CHECK(yn_route(r, "GET", "بلا-شرطة", hello, NULL, &err) < 0);
+
+    int ls = yn_listen("127.0.0.1", 0, &err), port = yn_local_port(ls, &err);
+    struct { const char *req, *want; } cases[] = {
+        {"GET / HTTP/1.1\r\nHost: x\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 19\r\nConnection: close\r\n\r\n<h1>أهلًا</h1>"},
+        {"GET /%D9%85%D9%82%D8%A7%D9%84/7?%D9%84%D9%88%D9%86=red HTTP/1.1\r\n\r\n", "\r\n\r\nمقال 7 بلون red"},
+        {"POST /صدى HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc", "HTTP/1.1 201 Created"},
+        {"POST /صدى HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc", "\r\n\r\nabc"},
+        {"GET /لا-شيء HTTP/1.1\r\n\r\n", "HTTP/1.1 404 Not Found"},
+        {"DELETE / HTTP/1.1\r\n\r\n", "HTTP/1.1 405 Method Not Allowed"},
+        {"HEAD / HTTP/1.1\r\n\r\n", "Content-Length: 19\r\nConnection: close\r\n\r\n"},
+        {"nonsense\r\n\r\n", "HTTP/1.1 400 Bad Request"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        /* الخادم والعميل في خيط واحد: نرسل أولًا، فالنواة تحفظ الطلب حتى يُقبل. */
+        int c = yn_connect("127.0.0.1", port, &err);
+        yn_send_all(c, cases[i].req, strlen(cases[i].req), &err);
+        int s = yn_accept(ls, &err);
+        yn_serve_connection(r, s, &err);
+        char buf[4096];
+        size_t len = 0;
+        long n;
+        while ((n = yn_recv(c, buf + len, sizeof buf - len - 1, &err)) > 0) len += (size_t)n;
+        buf[len] = 0;
+        yn_close(c);
+        if (!strstr(buf, cases[i].want)) { failures++; fprintf(stderr, "✗ http %zu:\n%s\n", i, buf); }
+        if (i == 6 && strstr(buf, "<h1>")) { failures++; fprintf(stderr, "✗ HEAD أرسل جسمًا\n"); }
+    }
+    yn_close(ls);
+    yn_router_free(r);
+}
+
 int main(void) {
     test_tcp();
+    test_http_parse();
+    test_http_server();
     if (failures) { fprintf(stderr, "شبكة: %d اختبار فشل\n", failures); return 1; }
     puts("شبكة: نجحت كل الاختبارات");
     return 0;
