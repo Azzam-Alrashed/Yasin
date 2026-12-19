@@ -21,6 +21,8 @@ static const char usage[] =
     "  yasin شجرة  ملف.يس            عرض شجرة الإسناد\n"
     "والأسماء الإنجليزية run وeval وbuild وemit-c وtree مقبولة أيضًا.\n";
 
+static char *join(const char *a, const char *b);
+
 /* اسم الأمر بلا تشكيل، فـ«شغّل» و«شغل» سواء. */
 static const char *command_name(const char *arg) {
     static const char *const names[][2] = {

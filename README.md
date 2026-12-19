@@ -29,7 +29,7 @@
 git clone https://github.com/Azzam-Alrashed/Yasin.git
 cd Yasin
 make
-build/yasin run examples/٠١-ترحيب.يس
+build/yasin شغّل examples/٠١-ترحيب.يس
 ```
 
 فيظهر:
@@ -54,7 +54,7 @@ build/yasin run examples/٠١-ترحيب.يس
 ثم شغّله:
 
 ```bash
-build/yasin run تجربة.يس
+build/yasin شغّل تجربة.يس
 ```
 
 وتذكّر أمرين:

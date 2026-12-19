@@ -6,7 +6,7 @@
 # كل برنامج مقبول يُفحص أيضًا بلا تشكيل، ويجب أن تبقى شجرته وناتجه كما هما.
 cd "$(dirname "$0")/.." || exit 1
 yasin=${YASIN:-build/yasin}
-mode=${YASIN_MODE:-run} # أو eval: التشغيل المباشر
+mode=${YASIN_MODE:-شغّل} # أو نفّذ: التشغيل المباشر
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 passed=0 failed=0
@@ -22,8 +22,8 @@ accept() { # الملف، الناتج المنتظر
     if ! "$yasin" "$mode" "$1" >"$tmp/out" 2>"$tmp/err"; then flunk "$1" "$(cat "$tmp/err")"; return; fi
     if ! out=$(diff "$2" "$tmp/out"); then flunk "$1: ناتج مختلف" "$out"; return; fi
     strip "$1" > "$tmp/plain.يس"
-    plain=$("$yasin" tree "$tmp/plain.يس" 2>&1)
-    if [ "$plain" != "$("$yasin" tree "$1" 2>&1)" ]; then flunk "$1: اختلفت الشجرة بلا تشكيل" "$plain"; return; fi
+    plain=$("$yasin" شجرة "$tmp/plain.يس" 2>&1)
+    if [ "$plain" != "$("$yasin" شجرة "$1" 2>&1)" ]; then flunk "$1: اختلفت الشجرة بلا تشكيل" "$plain"; return; fi
     pass
 }
 
@@ -36,7 +36,7 @@ messages() { # المجلد، رمز الخروج المنتظر
         case $line in ''|'#'*) continue ;; esac
         program=${line%% ⇐ *} expected=${line##* ⇐ }
         printf '%s\n' "$program" > "$tmp/case.يس"
-        out=$("$yasin" tree "$tmp/case.يس" 2>&1 >/dev/null); code=$?
+        out=$("$yasin" شجرة "$tmp/case.يس" 2>&1 >/dev/null); code=$?
         if [ "$code" != "$2" ]; then flunk "$program: رمز الخروج $code" "$out"
         elif [[ $out != *"$expected"* ]]; then flunk "$program: المنتظر «$expected»" "$out"
         else pass; fi
