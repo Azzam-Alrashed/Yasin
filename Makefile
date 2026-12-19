@@ -25,6 +25,12 @@ test: build/yasin
 	tests/run.sh
 	YASIN_MODE=نفّذ tests/run.sh
 	$(CC) $(CFLAGS) -o build/api tests/api.c $(filter-out build/main.o,$(OBJ)) && build/api
+	$(MAKE) net-test
+
+# شبكة ياسين (الخطوات ٨–١١)، مكتبة C مستقلة إلى أن تُعرض في اللغة.
+NET_SRC := $(wildcard runtime/net/*.c)
+net-test: $(NET_SRC) runtime/net/yasin_net.h | build
+	$(CC) $(CFLAGS) -pthread -o build/net_test $(NET_SRC) && build/net_test
 
 clean:
 	rm -rf build
@@ -36,4 +42,4 @@ build/flags: FORCE | build
 FORCE:
 
 .DELETE_ON_ERROR:
-.PHONY: test clean FORCE
+.PHONY: test net-test clean FORCE
