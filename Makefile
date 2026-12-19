@@ -42,6 +42,8 @@ build:
 test: build/yasin
 	tests/run.sh
 	YASIN_MODE=نفّذ tests/run.sh
+	tests/web.sh
+	YASIN_MODE=نفّذ tests/web.sh
 	$(CC) $(CFLAGS) -pthread -o build/api tests/api.c $(filter-out build/main.o,$(OBJ)) && build/api
 	$(MAKE) net-test
 
