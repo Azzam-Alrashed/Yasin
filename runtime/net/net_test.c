@@ -6,6 +6,8 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { failures++; fprintf(stderr, "✗ %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -224,7 +226,89 @@ static void test_concurrency(void) {
     yn_router_free(r);
 }
 
+/* يخدم طلبًا خامًا واحدًا بموجِّه في الخيط نفسه، ويرجع الرد. */
+static char *ask(yn_router *r, const char *raw) {
+    yn_error err;
+    int ls = yn_listen("127.0.0.1", 0, &err), port = yn_local_port(ls, &err);
+    int c = yn_connect("127.0.0.1", port, &err);
+    yn_send_all(c, raw, strlen(raw), &err);
+    yn_serve_connection(r, yn_accept(ls, &err), &err);
+    size_t cap = 1 << 16, len = 0;
+    char *buf = malloc(cap);
+    long n;
+    while ((n = yn_recv(c, buf + len, cap - len - 1, &err)) > 0) len += (size_t)n;
+    buf[len] = 0;
+    yn_close(c);
+    yn_close(ls);
+    return buf;
+}
+
+static void put_file(const char *dir, const char *name, const char *text) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(path, "w");
+    fputs(text, f);
+    fclose(f);
+}
+
+static void expect(yn_router *r, const char *raw, const char *want) {
+    char *out = ask(r, raw);
+    if (!strstr(out, want)) { failures++; fprintf(stderr, "✗ %s\n  منتظر: %s\n  وصل:\n%s\n", raw, want, out); }
+    free(out);
+}
+
+static void test_static(void) {
+    char root[] = "/tmp/yasin-net-XXXXXX", dir[600], sub[700];
+    CHECK(mkdtemp(root) != NULL);
+    snprintf(dir, sizeof dir, "%s/موقع", root);
+    snprintf(sub, sizeof sub, "%s/صور", dir);
+    mkdir(dir, 0755);
+    mkdir(sub, 0755);
+    put_file(dir, "index.html", "<p>الرئيسية</p>");
+    put_file(dir, "نمط.css", "body{}");
+    put_file(dir, "صور/شعار.PNG", "PNGDATA");
+    put_file(dir, "بلا-امتداد", "x");
+    put_file(root, "سر.txt", "سر");
+
+    yn_error err = {""};
+    yn_router *r = yn_router_new();
+    CHECK(yn_route_static(r, "/ملفات/", dir, &err) == 0);
+    CHECK(yn_route_static(r, "/أ", "/لا/يوجد", &err) < 0 && strstr(err.reason, "غير موجود"));
+
+    expect(r, "GET /ملفات/ HTTP/1.1\r\n\r\n", "text/html; charset=utf-8\r\nContent-Length: 23\r\nConnection: close\r\n\r\n<p>الرئيسية</p>");
+    expect(r, "GET /ملفات HTTP/1.1\r\n\r\n", "<p>الرئيسية</p>");
+    expect(r, "GET /ملفات/%D9%86%D9%85%D8%B7.css HTTP/1.1\r\n\r\n", "Content-Type: text/css; charset=utf-8");
+    expect(r, "GET /ملفات/صور/شعار.PNG HTTP/1.1\r\n\r\n", "Content-Type: image/png\r\nContent-Length: 7\r\n");
+    expect(r, "GET /ملفات/بلا-امتداد HTTP/1.1\r\n\r\n", "application/octet-stream");
+    expect(r, "GET /ملفات/صور HTTP/1.1\r\n\r\n", "404 Not Found"); /* مجلد بلا index.html */
+    expect(r, "GET /ملفات/مفقود.html HTTP/1.1\r\n\r\n", "404 Not Found");
+    expect(r, "GET /ملفات/../سر.txt HTTP/1.1\r\n\r\n", "403 Forbidden");
+    expect(r, "GET /ملفات/%2e%2e/سر.txt HTTP/1.1\r\n\r\n", "403 Forbidden");
+    expect(r, "GET /ملفات/صور/%2E%2E/%2E%2E/سر.txt HTTP/1.1\r\n\r\n", "403 Forbidden");
+    expect(r, "GET /ملفات/..%5c..%5cسر.txt HTTP/1.1\r\n\r\n", "403 Forbidden");
+    expect(r, "GET /ملفاتX/نمط.css HTTP/1.1\r\n\r\n", "404 Not Found");
+    expect(r, "POST /ملفات/نمط.css HTTP/1.1\r\n\r\n", "405 Method Not Allowed");
+    expect(r, "HEAD /ملفات/نمط.css HTTP/1.1\r\n\r\n", "Content-Length: 6\r\n");
+    yn_router_free(r);
+
+    /* البادئة «/» تخدم الموقع كله. */
+    yn_router *top = yn_router_new();
+    CHECK(yn_route_static(top, "/", dir, &err) == 0);
+    expect(top, "GET / HTTP/1.1\r\n\r\n", "<p>الرئيسية</p>");
+    expect(top, "GET /صور/شعار.PNG HTTP/1.1\r\n\r\n", "PNGDATA");
+    expect(top, "GET /../سر.txt HTTP/1.1\r\n\r\n", "403 Forbidden");
+    yn_router_free(top);
+
+    CHECK(!strcmp(yn_mime_type("a/b.JS"), "text/javascript; charset=utf-8"));
+    CHECK(!strcmp(yn_mime_type("مجلد.فيه/نقطة"), "application/octet-stream"));
+
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
+    CHECK(system(cmd) == 0);
+}
+
 int main(void) {
+    test_static();
     test_concurrency();
     test_template();
     test_tcp();
