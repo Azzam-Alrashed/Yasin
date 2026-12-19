@@ -218,7 +218,7 @@ Token *lex(void) {
             else if (cp == ':') t.kind = T_COLON;
             else if (cp == ',') fail(span_from(start, &c), QABIH, "الفاصلة العربية هي «،»");
             else if (cp == '"') fail(span_from(start, &c), QABIH, "يُكتب النص بين « و»");
-            else fail(span_from(start, &c), QABIH, "محرف ليس من ياسين: %.*s", size, source.text + start);
+            else fail(span_from(start, &c), QABIH, "المحرف «%.*s» ليس من ياسين، فاحذفه أو ضعه داخل نص بين « و»", size, source.text + start);
         }
         if (t.span.line == 0) t.span = span_from(start, &c);
         if (count == capacity) {

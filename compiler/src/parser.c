@@ -207,7 +207,7 @@ static Symbol *use_name(Case wanted) {
             if (d < best && name.count > 2) { best = d; near = other; }
         }
         if (near) fail(tok->span, MUHAL, "لم يُذكر «%.*s» قبل هذا. أتريد «%s»؟", WORD(tok), symbol_text(near));
-        fail(tok->span, MUHAL, "لم يُذكر «%.*s» قبل هذا", WORD(tok));
+        fail(tok->span, MUHAL, "لم يُذكر «%.*s» قبل هذا، فأعلنه أولًا بـ«ليكن»، مثل «ليكنِ العمرُ ٥.»", WORD(tok));
     }
     check_ending(tok, wanted, s->definite && !has_tanwin(tok) ? DEFINITE : PROPER, alif);
     tok++;
@@ -339,7 +339,16 @@ static Expr *pronoun(Suffix s, TypeVar *wanted, Span at) {
 
 static void require(const Expr *e, TypeVar *wanted) {
     if (unify(e->type, wanted)) return;
-    if (type_of(wanted) == TYPE_NUMBER) fail(e->span, MUHAL, "هذا %s، ولا يُحسب إلا بالأعداد", type_name(e->type));
+    if (type_of(wanted) == TYPE_NUMBER) {
+        /* اقتبس العبارة إن قصرت، ليعرف المبتدئ أيّ كلمة يقصد الخطأ */
+        size_t n = e->span.end - e->span.start;
+        const char *at = source.text + e->span.start;
+        bool quoted = n >= 2 && memcmp(at, "«", 2) == 0; /* النص مقتبس أصلًا */
+        if (n <= 40 && !memchr(at, '\n', n))
+            fail(e->span, MUHAL, quoted ? "%.*s %s، والحساب لا يكون إلا بالأعداد" : "«%.*s» %s، والحساب لا يكون إلا بالأعداد",
+                 (int)n, at, type_name(e->type));
+        fail(e->span, MUHAL, "هذا %s، والحساب لا يكون إلا بالأعداد", type_name(e->type));
+    }
     fail(e->span, MUHAL, "هذا %s، والمنتظر %s", type_name(e->type), type_name(wanted));
 }
 
@@ -1009,7 +1018,7 @@ static Stmt *parse_command(StmtKind kind, bool feminine) {
     if (kind == S_WRITE) {
         s->value = parse_expr(NASB);
         if (type_of(s->value->type) == TYPE_LIST || type_of(s->value->type) == TYPE_RECORD)
-            fail(s->value->span, MUHAL, "لا تُكتب %s بعد، فاكتب عناصرها", type_of(s->value->type) == TYPE_LIST ? "القائمة" : "السجل");
+            fail(s->value->span, MUHAL, type_of(s->value->type) == TYPE_LIST ? "لا تُكتب القائمة كلها مرة واحدة بعدُ، فاكتب عناصرها واحدًا واحدًا" : "لا يُكتب السجل كله مرة واحدة بعدُ، فاكتب عناصره واحدًا واحدًا");
         return s;
     }
     if (kind == S_LET) {

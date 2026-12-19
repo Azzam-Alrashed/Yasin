@@ -97,7 +97,7 @@ void check_jussive(const Token *t) {
     if (vowel == 0 || (next->kind == T_STRING && (vowel == SUKUN || vowel == KASRA))) return;
     bool wasl = next->kind == T_WORD && next->letters[0].cp == ALIF;
     if (vowel == (wasl ? KASRA : SUKUN)) return;
-    fail(t->span, QABIH, wasl ? "«%.*s»: يُكسر آخرها قبل همزة الوصل" : "«%.*s»: آخرها ساكن", WORD(t));
+    fail(t->span, QABIH, wasl ? "«%.*s»: يُكسر آخرها قبل همزة الوصل، كما في «اكتبِ العمرَ»" : "«%.*s»: آخرها ساكن هنا لأن ما بعدها لا يبدأ بـ«ال»، كما في «اكتبْ خمسةً»", WORD(t));
 }
 
 /* ---- الأعداد ---- */
