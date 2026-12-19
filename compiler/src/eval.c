@@ -179,6 +179,31 @@ static Value call(const Definition *d, const Expr *a, const Expr *b) {
     return result;
 }
 
+static void run_block(const Stmt *s);
+static Value returned; /* ما أرجعه الإجراء بـ«أرجِعْ» */
+
+/* يستدعي إجراءً: يحفظ أسماءه ليعود إليها إن استدعى نفسه. */
+static Value perform(const Procedure *p, const Expr *a, const Expr *b) {
+    Value given[2] = {0};
+    if (a) given[0] = eval(a);
+    if (b) given[1] = eval(b);
+    if (++depth > MAX_DEPTH) {
+        fflush(output);
+        fputs("\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل إجراءً يستدعي نفسه بلا نهاية\n", ERRORS);
+        yasin_give_up();
+    }
+    Value *saved = new_values((size_t)p->local_count);
+    for (int i = 0; i < p->local_count; i++) saved[i] = *slot(p->locals[i]);
+    for (int i = 0; i < p->param_count; i++) *slot(p->params[i]) = given[i];
+    returned = (Value){0};
+    run_block(p->body);
+    Value result = returned;
+    for (int i = 0; i < p->local_count; i++) *slot(p->locals[i]) = saved[i];
+    free(saved);
+    depth--;
+    return result;
+}
+
 static Value eval(const Expr *e) {
     Value v = {0};
     switch (e->kind) {
@@ -255,6 +280,7 @@ static Value eval(const Expr *e) {
         break;
     }
     case E_READ_FILE: v = read_file(eval(e->left)); break;
+    case E_PERFORM: v = perform(e->procedure, e->left, e->right); break;
     case E_REASON: {
         Value x = eval(e->left);
         v.text = x.text;
@@ -282,9 +308,12 @@ static Value eval(const Expr *e) {
     return v;
 }
 
+/* كُتب شيء في السطر ولم يُختم بعد. وما يكتبه الإجراء يُختم بنقطة الجملة التي استدعته. */
+static bool line_open;
+
 /* ما يُكتب في جملة واحدة يأتي في سطر واحد. */
 static void run_block(const Stmt *s) {
-    bool wrote = false;
+
     for (; s; s = s->next) {
         switch (s->kind) {
         case S_WRITE: case S_APPEND_FILE: {
@@ -303,7 +332,7 @@ static void run_block(const Stmt *s) {
             }
             if (type_of(s->value->type) == TYPE_TEXT) fwrite(v.text, 1, v.len, output);
             else put_number(output, v.number);
-            wrote = true;
+            line_open = true;
             break;
         }
         case S_LET: *slot(s->name) = eval(s->value); break;
@@ -336,10 +365,12 @@ static void run_block(const Stmt *s) {
         case S_WHILE:
             while (eval(s->value).number) run_block(s->body);
             break;
+        case S_CALL: perform(s->procedure, s->value, s->limit); break;
+        case S_RETURN: returned = eval(s->value); break;
         }
         if (s->ends_sentence) {
-            if (wrote) fputc('\n', output);
-            wrote = false;
+            if (line_open) fputc('\n', output);
+            line_open = false;
         }
     }
 }
@@ -348,6 +379,7 @@ int evaluate(FILE *out, const Program *program) {
     char base;
     output = out;
     depth = 0;
+    line_open = false;
     stack_base = (uintptr_t)&base;
     if (values) memset(values, 0, sizeof *values * (size_t)capacity);
     run_block(program->commands);

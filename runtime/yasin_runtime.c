@@ -157,10 +157,16 @@ static inline bool ys_same_text(ys_text a, ys_text b) { return a.len == b.len &&
 /* الاستدعاء الذاتي بلا نهاية يملأ المكدس، فنوقفه برسالة بدل انهيار صامت. */
 static void ys_overflow(int number) {
     (void)number;
-    static const char message[] = "\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل تعريفًا يستدعي نفسه بلا نهاية\n";
+    static const char message[] = "\nخطأ تشغيل: الاستدعاء أعمق مما تسعه الذاكرة، فلعل تعريفًا أو إجراءً يستدعي نفسه بلا نهاية\n";
     fflush(stdout);
     if (write(2, message, sizeof message - 1)) {}
     _exit(1);
+}
+
+/* الإجراء الذي لا يُرجع قد يصير حلقة لا تملأ المكدس، فيُعدّ عمق الاستدعاء. */
+static long ys_depth;
+static inline void ys_enter(void) {
+    if (++ys_depth > 1000000) ys_overflow(0);
 }
 
 static void ys_guard_stack(void) {
@@ -255,9 +261,12 @@ static void ys_write_file(ys_text path, ys_text text, bool append, int line) {
     if (problem) ys_stop(line, ys_file_message(problem, path).bytes);
 }
 
-static __attribute__((noinline)) void ys_write_text(ys_text text) { fwrite(text.bytes, 1, text.len, stdout); }
-static inline void ys_write_number(int64_t value) { ys_put_number(stdout, value); }
-static __attribute__((noinline)) void ys_end_line(void) { fputc('\n', stdout); }
+/* كُتب شيء في السطر ولم يُختم بعد: ما يكتبه الإجراء يُختم بنقطة الجملة التي استدعته. */
+static bool ys_line_open;
+static __attribute__((noinline)) void ys_write_text(ys_text text) { fwrite(text.bytes, 1, text.len, stdout); ys_line_open = true; }
+static inline void ys_write_number(int64_t value) { ys_put_number(stdout, value); ys_line_open = true; }
+static __attribute__((noinline)) void ys_end_line(void) { fputc('\n', stdout); ys_line_open = false; }
+static inline void ys_end_sentence(void) { if (ys_line_open) ys_end_line(); }
 
 static int ys_finish(void) {
     if (fflush(stdout) == 0 && !ferror(stdout)) return 0;

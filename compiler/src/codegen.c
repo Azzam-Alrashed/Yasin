@@ -78,6 +78,12 @@ static void emit_expr(FILE *out, const Expr *e) {
         emit_expr(out, e->left);
         fputs(").failed", out);
         break;
+    case E_PERFORM:
+        fprintf(out, "p%d(", e->procedure->id);
+        if (e->left) emit_expr(out, e->left);
+        if (e->right) { fputs(", ", out); emit_expr(out, e->right); }
+        fputc(')', out);
+        break;
     case E_READ_FILE:
         fputs("ys_read_file(", out);
         emit_expr(out, e->left);
@@ -189,7 +195,7 @@ static void indent(FILE *out, int depth) {
 
 /* ما يُكتب في جملة واحدة يأتي في سطر واحد، فلكل فرع سطره. */
 static void emit_block(FILE *out, const Stmt *s, int depth) {
-    bool wrote = false;
+    bool wrote = false, called = false;
     for (; s; s = s->next) {
         indent(out, depth);
         switch (s->kind) {
@@ -210,6 +216,7 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
             wrote = true;
             break;
         case S_LET:
+            called |= s->value->kind == E_PERFORM; /* قد يكتب الإجراء */
             fprintf(out, "%s n%d = ", symbol_type(s->name), s->name->id);
             emit_expr(out, s->value);
             fprintf(out, ";\n");
@@ -265,6 +272,18 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
             indent(out, depth);
             fputs("}\n", out);
             break;
+        case S_CALL:
+            fprintf(out, "p%d(", s->procedure->id);
+            if (s->value) emit_expr(out, s->value);
+            if (s->limit) { fputs(", ", out); emit_expr(out, s->limit); }
+            fputs(");\n", out);
+            called = true;
+            break;
+        case S_RETURN:
+            fputs("return ", out);
+            emit_expr(out, s->value);
+            fputs(";\n", out);
+            break;
         case S_WHILE:
             fputs("while (", out);
             emit_expr(out, s->value);
@@ -276,9 +295,18 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
         }
         if (s->ends_sentence) {
             if (wrote) { indent(out, depth); fputs("ys_end_line();\n", out); }
-            wrote = false;
+            else if (called) { indent(out, depth); fputs("ys_end_sentence();\n", out); }
+            wrote = called = false;
         }
     }
+}
+
+static void emit_procedure_signature(FILE *out, const Procedure *p) {
+    fprintf(out, "static %s p%d(", p->result ? c_type(p->result) : "void", p->id);
+    for (int i = 0; i < p->param_count; i++)
+        fprintf(out, "%s%s n%d", i ? ", " : "", c_type(p->params[i]->type), p->params[i]->id);
+    if (!p->param_count) fputs("void", out);
+    fputc(')', out);
 }
 
 static void emit_signature(FILE *out, const Definition *d) {
@@ -322,8 +350,33 @@ void generate_c(FILE *out, const Program *program) {
         }
         fputs("}\n", out);
     }
+    for (const Procedure *p = program->procedures; p; p = p->next) {
+        emit_procedure_signature(out, p);
+        fputs(";\n", out);
+    }
+    for (const Procedure *p = program->procedures; p; p = p->next) {
+        emit_procedure_signature(out, p);
+        fputs(" {\n    ys_enter();\n", out);
+        /* «أرجِعْ» آخر الجسم، فيُنقص العمق قبلها */
+        const Stmt *last = p->body;
+        while (last->next) last = last->next;
+        if (last->kind == S_RETURN) {
+            for (const Stmt *s = p->body; s != last; s = s->next) {
+                Stmt one = *s;
+                one.next = NULL;
+                emit_block(out, &one, 1);
+            }
+            fprintf(out, "    %s ys_value = ", c_type(p->result));
+            emit_expr(out, last->value);
+            fputs(";\n    ys_depth--;\n    return ys_value;\n", out);
+        } else {
+            emit_block(out, p->body, 1);
+            fputs("    ys_depth--;\n", out);
+        }
+        fputs("}\n", out);
+    }
     fputs("\nint main(void) {\n", out);
-    if (program->definitions) fputs("    ys_guard_stack();\n", out);
+    if (program->definitions || program->procedures) fputs("    ys_guard_stack();\n", out);
     emit_block(out, program->commands, 1);
     fputs("    return ys_finish();\n}\n", out);
 }

@@ -145,10 +145,13 @@ typedef enum {
     /* الخطأ: «خطأٌ «…»» و«إن كان … خطأً» و«سببُه» */
     E_ERROR, E_IS_ERROR, E_REASON,
     /* «مقروءًا من الملفِّ «…»»: نص أو خطأ */
-    E_READ_FILE
+    E_READ_FILE,
+    /* «ناتجَ اجمعْ ٣ و٤»: ناتج إجراء */
+    E_PERFORM
 } ExprKind;
 
 struct Definition;
+struct Procedure;
 
 typedef struct Expr {
     ExprKind kind;
@@ -159,6 +162,7 @@ typedef struct Expr {
     size_t text_len;
     Symbol *name;
     struct Definition *definition; /* للاستدعاء والصفة */
+    struct Procedure *procedure;   /* لناتج الإجراء */
     struct Expr *left, *right;
     struct Expr **items;   /* عناصر القائمة، وحقول السجل بترتيبها */
     int item_count;
@@ -209,7 +213,7 @@ typedef struct Definition {
     struct Definition *next;
 } Definition;
 
-typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE, S_APPEND_FILE } StmtKind;
+typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE, S_APPEND_FILE, S_CALL, S_RETURN } StmtKind;
 
 typedef struct Stmt {
     StmtKind kind;
@@ -220,12 +224,29 @@ typedef struct Stmt {
     struct Stmt *body;   /* جسم التكرار */
     Branch *branches;
     Expr *file;          /* «اكتبْ … في الملفِّ «…»» و«أضِفْ … إلى الملفِّ «…»» */
+    struct Procedure *procedure; /* «حيِّ «أحمد»»: المعطيان في value وlimit */
     bool ends_sentence;
     struct Stmt *next;
 } Stmt;
 
+/* «إذا قيل حيِّ الضيفَ فاكتبْ …» (التصميم ٤-٩). */
+typedef struct Procedure {
+    Letter verb[MAX_WORD]; /* الفعل بلا حركة آخره */
+    int verb_count;
+    Symbol *params[2];
+    int param_count;
+    Stmt *body;
+    TypeVar *result;      /* نوع ما يُرجعه، أو NULL */
+    Symbol **locals;      /* المعطيات وما أُعلن في الجسم، ليُحفظ في الاستدعاء الذاتي */
+    int local_count;
+    const Token *start, *body_start, *end;
+    int id;
+    struct Procedure *next;
+} Procedure;
+
 typedef struct {
     Definition *definitions;
+    Procedure *procedures;
     Stmt *commands;
 } Program;
 
