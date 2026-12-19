@@ -195,7 +195,8 @@ static void check_numeral(const Token *t, Found f, Case wanted, State state) {
     }
     if (f.numeral->inflection != BY_VOWEL && f.numeral->inflection != HIDDEN && vowel && !(vowel & allowed)
         && !(vowel == SUKUN && ends_phrase(t + 1)))
-        fail(t->span, QABIH, "«%.*s»: حركة آخرها غير صحيحة", WORD(t));
+        fail(t->span, QABIH, "«%.*s»: حركة آخرها غير صحيحة، والصحيح %s", WORD(t),
+             allowed == FATHA ? "الفتح، كما في «عشرينَ»" : allowed == KASRA ? "الكسر، كما في «اثنينِ»" : "السكون أو الكسر");
     switch (f.numeral->inflection) {
     case BY_VOWEL: check_ending(t, wanted, state, f.alif); break;
     case WITH_WAW_OR_ALIF:
@@ -331,7 +332,7 @@ int read_number_words(const Token *at, Case wanted, int64_t *value) {
         }
         /* بعد الآحاد لا يأتي إلا عقد من العشرين فما فوق. */
         if (rank <= order || (order == 2 && n->kind != N_TENS))
-            fail(word->span, QABIH, "ترتيب العدد غير صحيح عند «%.*s»", WORD(word));
+            fail(word->span, QABIH, "ترتيب العدد غير صحيح عند «%.*s»: تأتي المئات ثم الآحاد ثم العشرات، كما في «مئةٌ وخمسةٌ وعشرون»", WORD(word));
         order = rank;
         group += part;
         last_part = part;
@@ -351,7 +352,7 @@ int read_number_words(const Token *at, Case wanted, int64_t *value) {
             continue;
         }
         if (scale.numeral->value >= last_scale)
-            fail(t->span, QABIH, "ترتيب العدد غير صحيح عند «%.*s»", WORD(t));
+            fail(t->span, QABIH, "ترتيب العدد غير صحيح عند «%.*s»، فابدأ بالأكبر، كما في «ألفان وثلاثمئة»", WORD(t));
         bool few = last_part >= 3 && last_part <= 10;   /* ثلاثةُ آلافٍ */
         bool many = last_part >= 11 && last_part <= 99; /* عشرون ألفًا */
         if (last_part < 3) fail(t->span, QABIH, "«%.*s» لا تأتي بعد «%.*s»", WORD(t), WORD(word));

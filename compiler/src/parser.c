@@ -809,7 +809,9 @@ static Expr *parse_expr(Case wanted) {
     }
     uint16_t vowel = tok->letters[tok->count - 1].marks & VOWELS;
     if (vowel && vowel != (feminine ? 0 : op->after_vowel) && vowel != SUKUN)
-        fail(tok->span, QABIH, "«%.*s»: حركة آخرها غير صحيحة", WORD(tok));
+        fail(tok->span, QABIH, feminine || !op->after_vowel ? "«%.*s»: حركة آخرها غير صحيحة، والصحيح «%s» بلا حركة"
+                               : op->after_vowel == KASRA ? "«%.*s»: حركة آخرها غير صحيحة، والصحيح «%sِ» بالكسر"
+                                                          : "«%.*s»: حركة آخرها غير صحيحة، والصحيح «%sُ» بالضم", WORD(tok), after);
     tok++;
     Expr *right;
     int found = annexed_at("نَفْس");
