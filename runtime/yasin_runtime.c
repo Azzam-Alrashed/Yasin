@@ -62,6 +62,43 @@ static inline int64_t ys_remainder(int64_t a, int64_t b, int line) {
     return r < 0 ? (b < 0 ? r - b : r + b) : r;
 }
 
+/* النصوص الموصولة لا تُحرَّر بعد، حتى يأتي نظام الملكية. */
+static ys_text ys_join(ys_text a, ys_text b) {
+    char *bytes = malloc(a.len + b.len + 1);
+    if (!bytes) { fputs("خطأ تشغيل: نفدت الذاكرة\n", stderr); exit(1); }
+    memcpy(bytes, a.bytes, a.len);
+    memcpy(bytes + a.len, b.bytes, b.len);
+    return (ys_text){bytes, a.len + b.len};
+}
+
+static ys_text ys_number_text(int64_t value) {
+    char *bytes = malloc(41), *p = bytes + 41;
+    if (!bytes) { fputs("خطأ تشغيل: نفدت الذاكرة\n", stderr); exit(1); }
+    int64_t rest = value < 0 ? value : -value;
+    do {
+        *--p = (char)(0xA0 - rest % 10);
+        *--p = (char)0xD9;
+        rest /= 10;
+    } while (rest);
+    if (value < 0) *--p = '-';
+    return (ys_text){p, (size_t)(bytes + 41 - p)};
+}
+
+/* عدد الحروف بلا الحركات. */
+static int64_t ys_letter_count(ys_text t) {
+    int64_t count = 0;
+    for (size_t i = 0; i < t.len; i++) {
+        unsigned char c = (unsigned char)t.bytes[i];
+        if ((c & 0xC0) == 0x80) continue;
+        if (c == 0xD9 && i + 1 < t.len) {
+            unsigned char d = (unsigned char)t.bytes[i + 1];
+            if ((d >= 0x8B && d <= 0x92) || d == 0xB0) continue; /* U+064B–0652 و U+0670 */
+        }
+        count++;
+    }
+    return count;
+}
+
 static inline bool ys_same_text(ys_text a, ys_text b) { return a.len == b.len && memcmp(a.bytes, b.bytes, a.len) == 0; }
 
 /* الاستدعاء الذاتي بلا نهاية يملأ المكدس، فنوقفه برسالة بدل انهيار صامت. */

@@ -106,6 +106,37 @@ static Value eval(const Expr *e) {
         v.number = arithmetic(e->kind, a, eval(e->right).number, e->span.line);
         break;
     }
+    case E_JOIN: {
+        Value a = eval(e->left), b = eval(e->right);
+        char digits[41];
+        if (type_of(e->right->type) == TYPE_NUMBER) {
+            FILE *f = fmemopen(digits, sizeof digits, "w");
+            put_number(f, b.number);
+            b.len = (size_t)ftell(f);
+            fclose(f);
+            b.text = digits;
+        }
+        char *joined = malloc(a.len + b.len + 1);
+        if (!joined) fatal("نفدت الذاكرة");
+        memcpy(joined, a.text, a.len);
+        memcpy(joined + a.len, b.text, b.len);
+        v.text = joined;
+        v.len = a.len + b.len;
+        break;
+    }
+    case E_LETTERS: {
+        Value t = eval(e->left);
+        for (size_t i = 0; i < t.len; i++) {
+            unsigned char c = (unsigned char)t.text[i];
+            if ((c & 0xC0) == 0x80) continue;
+            if (c == 0xD9 && i + 1 < t.len) {
+                unsigned char d = (unsigned char)t.text[i + 1];
+                if ((d >= 0x8B && d <= 0x92) || d == 0xB0) continue;
+            }
+            v.number++;
+        }
+        break;
+    }
     case E_NEGATE: v.number = arithmetic(E_SUBTRACT, 0, eval(e->left).number, e->span.line); break;
     case E_CALL: case E_IS: v = call(e->definition, e->left, e->right); break;
     case E_IS_NOT: v.number = !call(e->definition, e->left, NULL).number; break;

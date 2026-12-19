@@ -143,7 +143,7 @@ static Symbol *find_symbol(const Token *t, const Name *name) {
 static bool is_reserved(const Token *t) {
     static const char *const words[] = {
         "اكتب", "ليكن", "لتكن", "زد", "أنقص", "ثم", "في", "إليه", "إليها", "منه", "منها",
-        "مضروبا", "مضروبة", "مضافا", "مضافة", "مطروحا", "مطروحة",
+        "مضروبا", "مضروبة", "موصولا", "موصولة", "به", "بها", "مضافا", "مضافة", "مطروحا", "مطروحة",
         "إن", "إذا", "وإلا", "إلا", "كان", "كانت", "لكل", "ما", "دام", "دامت", "من", "إلى", "هو", "هي", "أو", "غير", "لا",
         "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي",
     };
@@ -429,6 +429,17 @@ static Expr *parse_builtin(Case wanted) {
         e->left = argument(found, wanted, &NUMBER);
         return e;
     }
+    if (word_is(tok + 1, 0, "حُرُوف") && (found = annexed_at("عَدَد")) == 1) { /* «عددُ حروفِ الاسمِ» */
+        check_head(tok, tok->count, wanted);
+        tok++;
+        check_head(tok, tok->count, JARR);
+        tok++;
+        Expr *e = new_expr(E_LETTERS, &NUMBER, span);
+        e->left = parse_primary(JARR);
+        require(e->left, &TEXT);
+        e->span.end = tok[-1].span.end;
+        return e;
+    }
     if (word_is(tok, 0, "بَاقِي")) {
         check_head(tok, tok->count, wanted);
         tok++;
@@ -577,6 +588,7 @@ static const Operation operations[] = {
     {E_MULTIPLY, "مَضْرُوبًا", "مَضْرُوبَة", "فِي", "فِي", 0, JARR},
     {E_ADD, "مُضَافًا", "مُضَافَة", "إِلَيْه", "إِلَيْهَا", KASRA, RAF},
     {E_SUBTRACT, "مَطْرُوحًا", "مَطْرُوحَة", "مِنْه", "مِنْهَا", DAMMA, RAF},
+    {E_JOIN, "مَوْصُولًا", "مَوْصُولَة", "بِه", "بِهَا", KASRA, RAF},
 };
 
 static const Operation *operation_at(const Token *t, bool *feminine) {
@@ -592,7 +604,9 @@ static Expr *parse_expr(Case wanted) {
     bool feminine, other;
     const Operation *op = operation_at(tok, &feminine);
     if (!op) return left;
-    need_number(left);
+    bool join = op->kind == E_JOIN;
+    if (join) require(left, &TEXT);
+    else need_number(left);
     /* الحال توافق صاحبها. والعدد المجرد يقبل الوجهين. */
     if (!expr_agrees(left, feminine)) {
         const Symbol *owner = left->kind == E_NAME ? left->name : left->definition->head;
@@ -622,10 +636,12 @@ static Expr *parse_expr(Case wanted) {
         tok++;
         right = left;
     } else right = parse_primary(op->operand);
-    need_number(right);
+    /* يوصل النص بنص أو بعدد يُكتب بأرقامه. */
+    if (join) { if (type_of(right->type) == TYPE_UNKNOWN) unify(right->type, &TEXT); }
+    else need_number(right);
     if (operation_at(tok, &other))
         fail(tok->span, MULBIS, "«%.*s» تحتمل أن تعود إلى العبارة كلها أو إلى آخرها، فسمِّ الناتج الأول بـ«ليكن» ثم احسب", WORD(tok));
-    Expr *e = new_expr(op->kind, &NUMBER, left->span);
+    Expr *e = new_expr(op->kind, join ? &TEXT : &NUMBER, left->span);
     e->span.end = tok[-1].span.end;
     e->left = left;
     e->right = right;
@@ -1267,7 +1283,7 @@ static void print_definition_name(FILE *out, const Definition *d) {
 
 static void print_expr(FILE *out, const Expr *e) {
     static const char *const names[] = {
-        [E_MULTIPLY] = "ضرب", [E_ADD] = "جمع", [E_SUBTRACT] = "طرح", [E_REMAINDER] = "باقي", [E_NEGATE] = "سالب",
+        [E_MULTIPLY] = "ضرب", [E_ADD] = "جمع", [E_SUBTRACT] = "طرح", [E_REMAINDER] = "باقي", [E_NEGATE] = "سالب", [E_JOIN] = "وصل", [E_LETTERS] = "عدد حروف",
         [E_GREATER] = "أكبر", [E_LESS] = "أصغر", [E_AT_LEAST] = "لا يقل", [E_AT_MOST] = "لا يزيد",
         [E_EQUAL] = "يساوي", [E_NOT_EQUAL] = "لا يساوي", [E_IS_NOT] = "ليس",
     };

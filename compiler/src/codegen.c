@@ -39,6 +39,22 @@ static void emit_expr(FILE *out, const Expr *e) {
     case E_MULTIPLY: case E_ADD: case E_SUBTRACT: case E_REMAINDER:
         emit_call(out, calls[e->kind], e->left, e->right, e->span.line);
         break;
+    case E_JOIN:
+        fputs("ys_join(", out);
+        emit_expr(out, e->left);
+        fputs(", ", out);
+        if (type_of(e->right->type) == TYPE_NUMBER) {
+            fputs("ys_number_text(", out);
+            emit_expr(out, e->right);
+            fputc(')', out);
+        } else emit_expr(out, e->right);
+        fputc(')', out);
+        break;
+    case E_LETTERS:
+        fputs("ys_letter_count(", out);
+        emit_expr(out, e->left);
+        fputc(')', out);
+        break;
     case E_NEGATE:
         fputs("ys_subtract(0, ", out);
         emit_expr(out, e->left);
