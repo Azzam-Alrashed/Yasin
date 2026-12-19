@@ -132,7 +132,28 @@ static void test_http_server(void) {
     yn_router_free(r);
 }
 
+static void test_template(void) {
+    yn_error err = {""};
+    yn_pair v[] = {{"العنوان", "مرحبا <بك> & \"أهلًا\""}, {"الجسم", "<p>نص</p>"}, {"عدد", "3"}};
+    char *out = yn_render("<h1>{{العنوان}}</h1>{{{الجسم}}}<i>{{ عدد }}</i>{{عدد}}", v, 3, &err);
+    CHECK(out && !strcmp(out, "<h1>مرحبا &lt;بك&gt; &amp; &quot;أهلًا&quot;</h1><p>نص</p><i>3</i>3"));
+    free(out);
+    out = yn_render("بلا وسوم", NULL, 0, &err);
+    CHECK(out && !strcmp(out, "بلا وسوم"));
+    free(out);
+    out = yn_render("", NULL, 0, &err);
+    CHECK(out && !strcmp(out, ""));
+    free(out);
+    yn_error e1 = {""}, e2 = {""};
+    CHECK(!yn_render("سطر\n{{مجهول}}", v, 3, &e1) && strstr(e1.reason, "«مجهول»") && strstr(e1.reason, "السطر 2"));
+    CHECK(!yn_render("{{العنوان", v, 3, &e2) && strstr(e2.reason, "غير مغلق"));
+    char *e = yn_html_escape("a'b");
+    CHECK(!strcmp(e, "a&#39;b"));
+    free(e);
+}
+
 int main(void) {
+    test_template();
     test_tcp();
     test_http_parse();
     test_http_server();

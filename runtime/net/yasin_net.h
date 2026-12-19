@@ -88,4 +88,13 @@ void yn_dispatch(const yn_router *r, yn_request *req, yn_response *res);
 /* يخدم اتصالًا واحدًا: يقرأ طلبًا ويوجهه ويرد ويغلق. */
 int yn_serve_connection(const yn_router *r, int fd, yn_error *err);
 
+/* ---- الخطوة ١٠: القوالب ---- */
+
+/* يملأ قالب HTML بالقيم. «{{اسم}}» تُدرج قيمته مهرَّبة (& < > " ')،
+ * و«{{{اسم}}}» تُدرج كما هي. الاسم المجهول والوسم غير المغلق خطأ.
+ * يرجع نصًّا يملكه المستدعي (free)، أو NULL مع السبب. */
+char *yn_render(const char *tpl, const yn_pair *values, int n, yn_error *err);
+/* نسخة مهرَّبة لـHTML، يملكها المستدعي. */
+char *yn_html_escape(const char *s);
+
 #endif
