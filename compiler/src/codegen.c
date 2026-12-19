@@ -114,6 +114,31 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
             }
             fputc('\n', out);
             break;
+        case S_FOR:
+            /* عدّاد خفي، فلا يتجاوز آخرَ المدى ولا يفيض إن كان أكبر عدد. */
+            fputs("for (int64_t ys_i = ", out);
+            emit_expr(out, s->value);
+            fputs(", ys_last = ", out);
+            emit_expr(out, s->limit);
+            fprintf(out, "; ys_i <= ys_last; ys_i++) {\n");
+            indent(out, depth + 1);
+            fprintf(out, "int64_t n%d = ys_i;\n", s->name->id);
+            indent(out, depth + 1);
+            fprintf(out, "(void)n%d;\n", s->name->id);
+            emit_block(out, s->body, depth + 1);
+            indent(out, depth + 1);
+            fputs("if (ys_i == ys_last) break;\n", out);
+            indent(out, depth);
+            fputs("}\n", out);
+            break;
+        case S_WHILE:
+            fputs("while (", out);
+            emit_expr(out, s->value);
+            fputs(") {\n", out);
+            emit_block(out, s->body, depth + 1);
+            indent(out, depth);
+            fputs("}\n", out);
+            break;
         }
         if (s->ends_sentence) {
             if (wrote) { indent(out, depth); fputs("ys_end_line();\n", out); }

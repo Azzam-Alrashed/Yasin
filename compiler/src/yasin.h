@@ -163,13 +163,15 @@ typedef struct Definition {
     struct Definition *next;
 } Definition;
 
-typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF } StmtKind;
+typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE } StmtKind;
 
 typedef struct Stmt {
     StmtKind kind;
     Span span;
     Symbol *name;
-    Expr *value;
+    Expr *value;         /* وفي «لكل» أول المدى، وفي «ما دام» الشرط */
+    Expr *limit;         /* آخر المدى في «لكل» */
+    struct Stmt *body;   /* جسم التكرار */
     Branch *branches;
     bool ends_sentence;
     struct Stmt *next;

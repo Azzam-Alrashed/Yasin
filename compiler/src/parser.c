@@ -144,7 +144,7 @@ static bool is_reserved(const Token *t) {
     static const char *const words[] = {
         "اكتب", "ليكن", "لتكن", "زد", "أنقص", "ثم", "في", "إليه", "إليها", "منه", "منها",
         "مضروبا", "مضروبة", "مضافا", "مضافة", "مطروحا", "مطروحة",
-        "إن", "إذا", "وإلا", "إلا", "كان", "كانت", "لكل", "ما", "دام", "من", "إلى", "هو", "هي", "أو", "غير", "لا",
+        "إن", "إذا", "وإلا", "إلا", "كان", "كانت", "لكل", "ما", "دام", "دامت", "من", "إلى", "هو", "هي", "أو", "غير", "لا",
         "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي",
     };
     for (size_t i = 0; i < sizeof words / sizeof *words; i++)
@@ -664,10 +664,10 @@ static Expr *adjective(Definition *d, bool negated, bool feminine, Expr *subject
     return e;
 }
 
-/* «كان العددُ أكبرَ من صفرٍ»، بعد «إن». */
-static Expr *parse_condition(void) {
-    bool kanat = word_is(tok, 0, "كَانَت");
-    if (!kanat && !word_is(tok, 0, "كَان")) unexpected("«كان» بعد «إن»");
+/* «كان العددُ أكبرَ من صفرٍ» بعد «إن»، و«دام …» بعد «ما». */
+static Expr *parse_condition(bool dama) {
+    bool kanat = word_is(tok, 0, dama ? "دَامَت" : "كَانَت");
+    if (!kanat && !word_is(tok, 0, dama ? "دَام" : "كَان")) unexpected(dama ? "«دام» بعد «ما»" : "«كان» بعد «إن»");
     check_ending(tok, NASB, ANNEXED, false); /* مبني على الفتح */
     Span span = tok->span;
     tok++;
@@ -680,7 +680,7 @@ static Expr *parse_condition(void) {
     else {
         subject = parse_expr(RAF);
         if (kanat && !expr_agrees(subject, true))
-            fail(span, QABIH, "«كانت» للمؤنث، وما بعدها مذكر، فاكتب «كان»");
+            fail(span, QABIH, dama ? "«دامت» للمؤنث، وما بعدها مذكر، فاكتب «دام»" : "«كانت» للمؤنث، وما بعدها مذكر، فاكتب «كان»");
     }
     Span at = tok->span;
     if (comparison_at(tok, &kind)) {
@@ -728,7 +728,7 @@ static Expr *parse_if(int skip) {
     if (word_is(tok, skip, "إِذَا"))
         warn(tok->span, "«إذا» لحدث منتظر، والفحص بـ«إن»");
     tok++;
-    return parse_condition();
+    return parse_condition(false);
 }
 
 static bool else_at(const Token *t) { return word_is(t, 0, "وَإِلَّا"); }
@@ -946,6 +946,59 @@ static Stmt *parse_if_command(void) {
         }
         if (!else_if_at(tok)) unexpected("«وإن» أو «وإلا»");
     }
+    s->ends_sentence = true;
+    return s;
+}
+
+/* ---- التكرار ---- */
+
+static bool for_at(const Token *t) { return word_is(t, 0, "لكُلّ"); }
+static bool while_at(const Token *t) { return word_is(t, 0, "مَا") && (word_is(t + 1, 0, "دَام") || word_is(t + 1, 0, "دَامَت")); }
+
+/* جسم التكرار بعد النقطتين إلى النقطة، وما أُعلن فيه لا يُرى بعده. */
+static Stmt *parse_loop_body(Symbol *saved) {
+    if (tok->kind != T_COLON) unexpected("«:» قبل جسم التكرار");
+    tok++;
+    if (if_at(tok, 0) || for_at(tok) || while_at(tok))
+        fail(tok->span, QABIH, "الشرط والتكرار داخل التكرار غير مدعومين بعد");
+    Stmt *body = parse_commands(0, false);
+    symbols = saved;
+    return body;
+}
+
+/* «لكلِّ عددٍ من واحدٍ إلى عشرةٍ: اكتبِ العددَ.» */
+static Stmt *parse_for(void) {
+    Stmt *s = new_stmt(S_FOR, tok->span);
+    check_ending(tok, JARR, ANNEXED, false);
+    tok++;
+    require_name("اسم نكرة بعد «لكل»، مثل «عددٍ»");
+    const Token *named = tok;
+    Name name = name_of(tok);
+    if (name.definite) fail(tok->span, QABIH, "«%.*s» معرفة، وبعد «لكل» نكرة تُدخل اسمًا جديدًا، مثل «عددٍ»", WORD(tok));
+    check_ending(tok, JARR, INDEFINITE, false);
+    tok++;
+    if (!at_word("مِنْ")) unexpected("«من» وأول المدى");
+    tok++;
+    s->value = parse_expr(JARR);
+    need_number(s->value);
+    if (!at_word("إِلَى")) unexpected("«إلى» وآخر المدى");
+    tok++;
+    s->limit = parse_expr(JARR);
+    need_number(s->limit);
+    Symbol *saved = symbols;
+    name.definite = true; /* يُذكر بعدُ معرفةً: «العدد» */
+    s->name = declare(named, &name, &NUMBER, false);
+    s->body = parse_loop_body(saved);
+    s->ends_sentence = true;
+    return s;
+}
+
+/* «ما دام العدّادُ أكبرَ من صفرٍ: اكتبِ العدّادَ.» */
+static Stmt *parse_while(void) {
+    Stmt *s = new_stmt(S_WHILE, tok->span);
+    tok++;
+    s->value = parse_condition(true);
+    s->body = parse_loop_body(symbols);
     s->ends_sentence = true;
     return s;
 }
@@ -1195,7 +1248,8 @@ Program *parse(Token *tokens) {
             next = next->next;
             continue;
         }
-        Stmt *s = if_at(tok, 0) ? parse_if_command() : parse_commands(0, false);
+        Stmt *s = if_at(tok, 0) ? parse_if_command() : for_at(tok) ? parse_for()
+            : while_at(tok) ? parse_while() : parse_commands(0, false);
         *commands = s;
         while (s->next) s = s->next;
         commands = &s->next;
@@ -1251,6 +1305,22 @@ static void print_commands(FILE *out, const Stmt *s, int depth) {
                 fputc('\n', out);
                 print_commands(out, b->body, depth + 2);
             }
+            for (int i = 0; i < depth; i++) fputs("  ", out);
+            fputs(").\n", out);
+            continue;
+        }
+        if (s->kind == S_FOR || s->kind == S_WHILE) {
+            if (s->kind == S_FOR) {
+                fprintf(out, "(لكل %s#%d ", symbol_text(s->name), s->name->id);
+                print_expr(out, s->value);
+                fputc(' ', out);
+                print_expr(out, s->limit);
+            } else {
+                fputs("(ما دام ", out);
+                print_expr(out, s->value);
+            }
+            fputc('\n', out);
+            print_commands(out, s->body, depth + 1);
             for (int i = 0; i < depth; i++) fputs("  ", out);
             fputs(").\n", out);
             continue;

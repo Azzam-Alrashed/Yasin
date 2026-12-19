@@ -152,6 +152,18 @@ static void run_block(const Stmt *s) {
             for (const Branch *b = s->branches; b; b = b->next)
                 if (!b->condition || eval(b->condition).number) { run_block(b->body); break; }
             break;
+        case S_FOR: {
+            int64_t first = eval(s->value).number, last = eval(s->limit).number;
+            for (int64_t i = first; i <= last; i++) {
+                *slot(s->name) = (Value){.number = i};
+                run_block(s->body);
+                if (i == last) break;
+            }
+            break;
+        }
+        case S_WHILE:
+            while (eval(s->value).number) run_block(s->body);
+            break;
         }
         if (s->ends_sentence) {
             if (wrote) fputc('\n', output);

@@ -8,7 +8,7 @@
 
 يكتب هذا البرنامج `١٥`.
 
-> **English:** Yasin is an open-source, general-purpose programming language whose programs are real Classical Arabic sentences. It compiles to native code through C. It is at an early stage: printing, variables, arithmetic, definitions and conditionals work so far.
+> **English:** Yasin is an open-source, general-purpose programming language whose programs are real Classical Arabic sentences. It compiles to native code through C. It is at an early stage: printing, variables, arithmetic, definitions, conditionals and loops work so far.
 
 ## الفكرة
 
@@ -68,7 +68,8 @@ build/yasin run تجربة.يس
 |---|---|---|
 | الكتابة والأسماء والجمع والطرح والضرب | ٠١–٠٤ | تعمل |
 | التعريفات والشروط | ٠٦ و٠٨–١٢ و١٥ | تعمل |
-| التكرار | ١٣–١٤ و١٦–٢٠ | التالية |
+| التكرار | ١٣–١٤ | يعمل، والمتداخل منه لاحقًا |
+| بقية الأمثلة العددية | ١٦–٢٠ | التالية |
 | الإدخال والقوائم والسجلات | ٠٥ و٠٧ و٢١–٢٨ | لاحقًا |
 
 الأمثلة التي لم يحن دورها مكتوبة لتوجيه التصميم، ويرفضها المترجم الآن.
