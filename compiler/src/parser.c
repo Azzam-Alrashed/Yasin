@@ -183,7 +183,7 @@ static bool is_reserved(const Token *t) {
         "اكتب", "ليكن", "لتكن", "زد", "أنقص", "ثم", "في", "إليه", "إليها", "منه", "منها",
         "مضروبا", "مضروبة", "موصولا", "موصولة", "ملحقا", "ملحقة", "خالية", "به", "بها", "مضافا", "مضافة", "مطروحا", "مطروحة",
         "إن", "إذا", "وإلا", "إلا", "كان", "كانت", "لكل", "ما", "دام", "دامت", "من", "إلى", "هو", "هي", "أو", "غير", "لا",
-        "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي", "خطأ",
+        "اسأل", "مقسوما", "مقسومة", "باقي", "سالب", "على", "نفسه", "نفسها", "فهو", "فهي", "خطأ", "مقروءا", "مقروءة", "أضف",
     };
     for (size_t i = 0; i < sizeof words / sizeof *words; i++)
         if (word_is(t, 0, words[i])) return true;
@@ -910,6 +910,9 @@ static Expr *primary(Case wanted) {
     if (r && !starts_with_al(tok)) return parse_record(r, wanted, alif);
     Expr *e = parse_builtin(wanted);
     if (e) return e;
+    if (word_is(tok, 0, "مَقْرُوءًا") || word_is(tok, 0, "مَقْرُوءَة"))
+        fail(tok->span, MUHAL, "قراءة الملف أمر له أثر، فلا تكون إلا بعد «ليكن» مباشرة، مثل: "
+             "ليكنِ النصُّ مقروءًا من الملفِّ «index.html».");
     if (word_is(tok, 0, "خَطَأ"))
         fail(tok->span, MUHAL, "«خطأ» لا يكون إلا ناتجًا لتعريف، مثل: متوسطُ القائمةِ خطأٌ «القائمة خالية» إن كانت القائمةُ خاليةً، وإلا فهو …");
     require_name("عدد أو نص أو اسم");
@@ -1170,7 +1173,7 @@ static bool verb_at(const Token *t, int skip, StmtKind *kind, bool *feminine) {
     static const struct { const char *form; StmtKind kind; bool feminine; } verbs[] = {
         {"اكْتُبْ", S_WRITE, false}, {"اكْتُبْه", S_WRITE, false}, {"اكْتُبْهَا", S_WRITE, false},
         {"ليَكُنْ", S_LET, false}, {"لتَكُنْ", S_LET, true},
-        {"زِدْ", S_INCREASE, false}, {"أَنْقِصْ", S_DECREASE, false},
+        {"زِدْ", S_INCREASE, false}, {"أَنْقِصْ", S_DECREASE, false}, {"أَضِفْ", S_APPEND_FILE, false},
     };
     for (size_t i = 0; i < sizeof verbs / sizeof *verbs; i++)
         if (word_is(t, skip, verbs[i].form)) {
@@ -1208,6 +1211,23 @@ static Symbol *declare(const Token *t, const Name *name, TypeVar *type, bool fem
     return s;
 }
 
+/* «في الملفِّ «out.html»» و«إلى الملفِّ …» و«من الملفِّ …»: يعيد اسم الملف، وهو نص. */
+static Expr *parse_file(const char *preposition) {
+    if (!at_word(preposition)) {
+        static char wanted[64];
+        snprintf(wanted, sizeof wanted, "«%s الملفِّ» واسم الملف", !strcmp(preposition, "مِنْ") ? "من" : !strcmp(preposition, "إِلَى") ? "إلى" : "في");
+        unexpected(wanted);
+    }
+    tok++;
+    if (!at_word("المَلَفّ")) unexpected("«الملفِّ» واسمه، مثل «الملفِّ «index.html»»");
+    check_ending(tok, JARR, DEFINITE, false);
+    tok++;
+    Expr *path = parse_primary(JARR);
+    if (!unify(path->type, &TEXT))
+        fail(path->span, MUHAL, "اسم الملف نص بين « و»، مثل «index.html»، وهذا %s", type_name(path->type));
+    return path;
+}
+
 static Stmt *parse_command(StmtKind kind, bool feminine) {
     Stmt *s = new_stmt(kind, tok->span);
     Token stem;
@@ -1216,14 +1236,17 @@ static Stmt *parse_command(StmtKind kind, bool feminine) {
         Span at = tok->span;
         tok++;
         s->value = pronoun(object, &WRITABLE, at);
+        if (at_word("فِي") && word_is(tok + 1, 0, "المَلَفّ")) s->file = parse_file("فِي");
         return s;
     }
     check_jussive(tok);
     tok++;
-    if (kind == S_WRITE) {
+    if (kind == S_WRITE || kind == S_APPEND_FILE) {
         s->value = parse_expr(NASB);
         if (type_of(s->value->type) == TYPE_LIST || type_of(s->value->type) == TYPE_RECORD)
             fail(s->value->span, MUHAL, type_of(s->value->type) == TYPE_LIST ? "لا تُكتب القائمة كلها مرة واحدة بعدُ، فاكتب عناصرها واحدًا واحدًا" : "لا يُكتب السجل كله مرة واحدة بعدُ، فاكتب عناصره واحدًا واحدًا");
+        if (kind == S_APPEND_FILE) s->file = parse_file("إِلَى");
+        else if (at_word("فِي") && word_is(tok + 1, 0, "المَلَفّ")) s->file = parse_file("فِي");
         return s;
     }
     if (kind == S_LET) {
@@ -1242,9 +1265,23 @@ static Stmt *parse_command(StmtKind kind, bool feminine) {
         if (dual || plural) fail(tok->span, QABIH, "«%.*s»: المثنى والجمع السالم غير مدعومين اسمًا بعد", WORD(tok));
         check_ending(tok, RAF, name.definite ? DEFINITE : PROPER, false);
         tok++;
-        fallible_ok = true;
-        s->value = parse_expr(NASB);
-        fallible_ok = false;
+        bool read_masculine = word_is(tok, 0, "مَقْرُوءًا");
+        if (read_masculine || word_is(tok, 0, "مَقْرُوءَة")) { /* «ليكنِ النصُّ مقروءًا من الملفِّ «…»» */
+            bool her = feminine || (name.definite && name.letters[name.count - 1].cp == TA_MARBUTA);
+            if (read_masculine == her)
+                fail(tok->span, QABIH, "«%.*s» لا توافق «%.*s»، فاكتبْ «%s»", WORD(tok), WORD(named), her ? "مقروءةً" : "مقروءًا");
+            Expr *e = new_expr(E_READ_FILE, &TEXT, tok->span);
+            check_ending(tok, NASB, INDEFINITE, read_masculine);
+            tok++;
+            e->left = parse_file("مِنْ");
+            e->may_fail = true;
+            e->span.end = tok[-1].span.end;
+            s->value = e;
+        } else {
+            fallible_ok = true;
+            s->value = parse_expr(NASB);
+            fallible_ok = false;
+        }
         s->name = declare(named, &name, s->value->type, feminine);
         s->name->fallible = s->value->may_fail;
         s->name->fault = s->value->may_fail ? MAY_FAIL : SAFE;
@@ -1281,7 +1318,7 @@ static Stmt *parse_clause(int skip) {
             return s;
         }
     }
-    unexpected("فعل مثل «اكتبْ» أو «ليكنْ» أو «زِدْ» أو «أنقِصْ»");
+    unexpected("فعل مثل «اكتبْ» أو «ليكنْ» أو «زِدْ» أو «أنقِصْ» أو «أضِفْ»");
 }
 
 static bool expr_uses(const Expr *e, const Symbol *s) {
@@ -1853,7 +1890,7 @@ static void print_expr(FILE *out, const Expr *e) {
         [E_FIRST] = "أول", [E_REST] = "باقي", [E_APPEND] = "ألحق", [E_COUNT] = "عدد عناصر",
         [E_GREATER] = "أكبر", [E_LESS] = "أصغر", [E_AT_LEAST] = "لا يقل", [E_AT_MOST] = "لا يزيد",
         [E_EQUAL] = "يساوي", [E_NOT_EQUAL] = "لا يساوي", [E_IS_NOT] = "ليس",
-        [E_ERROR] = "خطأ", [E_REASON] = "سبب",
+        [E_ERROR] = "خطأ", [E_REASON] = "سبب", [E_READ_FILE] = "اقرأ",
     };
     switch (e->kind) {
     case E_NUMBER: fprintf(out, "%lld", (long long)e->number); return;
@@ -1887,7 +1924,7 @@ static void print_expr(FILE *out, const Expr *e) {
 }
 
 static void print_commands(FILE *out, const Stmt *s, int depth) {
-    static const char *const names[] = {"اكتب", "أعلن", "زد", "أنقص"};
+    static const char *const names[] = {"اكتب", "أعلن", "زد", "أنقص", [S_APPEND_FILE] = "أضف"};
     for (; s; s = s->next) {
         for (int i = 0; i < depth; i++) fputs("  ", out);
         if (s->kind == S_IF) {
@@ -1921,6 +1958,11 @@ static void print_commands(FILE *out, const Stmt *s, int depth) {
             continue;
         }
         fprintf(out, "(%s ", names[s->kind]);
+        if (s->file) {
+            fputs(s->kind == S_APPEND_FILE ? "إلى " : "في ", out);
+            print_expr(out, s->file);
+            fputc(' ', out);
+        }
         if (s->name) fprintf(out, "%s#%d ", symbol_text(s->name), s->name->id);
         print_expr(out, s->value);
         fputs(s->ends_sentence ? ").\n" : ")\n", out);

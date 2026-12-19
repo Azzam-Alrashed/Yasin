@@ -130,7 +130,9 @@ typedef enum {
     /* الشروط */
     E_GREATER, E_LESS, E_AT_LEAST, E_AT_MOST, E_EQUAL, E_NOT_EQUAL, E_IS, E_IS_NOT,
     /* الخطأ: «خطأٌ «…»» و«إن كان … خطأً» و«سببُه» */
-    E_ERROR, E_IS_ERROR, E_REASON
+    E_ERROR, E_IS_ERROR, E_REASON,
+    /* «مقروءًا من الملفِّ «…»»: نص أو خطأ */
+    E_READ_FILE
 } ExprKind;
 
 struct Definition;
@@ -194,7 +196,7 @@ typedef struct Definition {
     struct Definition *next;
 } Definition;
 
-typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE } StmtKind;
+typedef enum { S_WRITE, S_LET, S_INCREASE, S_DECREASE, S_IF, S_FOR, S_WHILE, S_APPEND_FILE } StmtKind;
 
 typedef struct Stmt {
     StmtKind kind;
@@ -204,6 +206,7 @@ typedef struct Stmt {
     Expr *limit;         /* آخر المدى في «لكل» */
     struct Stmt *body;   /* جسم التكرار */
     Branch *branches;
+    Expr *file;          /* «اكتبْ … في الملفِّ «…»» و«أضِفْ … إلى الملفِّ «…»» */
     bool ends_sentence;
     struct Stmt *next;
 } Stmt;

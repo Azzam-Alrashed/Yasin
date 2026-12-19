@@ -78,6 +78,11 @@ static void emit_expr(FILE *out, const Expr *e) {
         emit_expr(out, e->left);
         fputs(").failed", out);
         break;
+    case E_READ_FILE:
+        fputs("ys_read_file(", out);
+        emit_expr(out, e->left);
+        fputc(')', out);
+        break;
     case E_REASON:
         fputc('(', out);
         emit_expr(out, e->left);
@@ -188,7 +193,17 @@ static void emit_block(FILE *out, const Stmt *s, int depth) {
     for (; s; s = s->next) {
         indent(out, depth);
         switch (s->kind) {
-        case S_WRITE:
+        case S_WRITE: case S_APPEND_FILE:
+            if (s->file) {
+                fputs("ys_write_file(", out);
+                emit_expr(out, s->file);
+                fputs(", ", out);
+                if (type_of(s->value->type) != TYPE_TEXT) fputs("ys_number_text(", out);
+                emit_expr(out, s->value);
+                if (type_of(s->value->type) != TYPE_TEXT) fputc(')', out);
+                fprintf(out, ", %s, %d);\n", s->kind == S_APPEND_FILE ? "true" : "false", s->span.line);
+                break;
+            }
             fputs(type_of(s->value->type) == TYPE_TEXT ? "ys_write_text(" : "ys_write_number(", out);
             emit_expr(out, s->value);
             fputs(");\n", out);
