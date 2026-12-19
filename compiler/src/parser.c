@@ -368,7 +368,7 @@ static void require(const Expr *e, TypeVar *wanted) {
     if (type_of(wanted) == TYPE_NUMBER) {
         /* اقتبس العبارة إن قصرت، ليعرف المبتدئ أيّ كلمة يقصد الخطأ */
         size_t n = e->span.end - e->span.start;
-        const char *at = source.text + e->span.start;
+        const char *at = e->span.file->text + e->span.start;
         bool quoted = n >= 2 && memcmp(at, "«", 2) == 0; /* النص مقتبس أصلًا */
         if (n <= 40 && !memchr(at, '\n', n))
             fail(e->span, MUHAL, quoted ? "%.*s %s، والحساب لا يكون إلا بالأعداد" : "«%.*s» %s، والحساب لا يكون إلا بالأعداد",
@@ -398,9 +398,9 @@ static const char *plain_text(Span at) {
     char *out = allocate(at.end - at.start + 1), *p = out;
     for (size_t i = at.start; i < at.end;) {
         uint32_t cp = 0;
-        int n = decode_utf8(source.text + i, at.end - i, &cp);
+        int n = decode_utf8(at.file->text + i, at.end - i, &cp);
         if (n <= 0) n = 1;
-        if (!(cp >= 0x64B && cp <= 0x652)) { memcpy(p, source.text + i, (size_t)n); p += n; }
+        if (!(cp >= 0x64B && cp <= 0x652)) { memcpy(p, at.file->text + i, (size_t)n); p += n; }
         i += (size_t)n;
     }
     return out;
@@ -531,6 +531,29 @@ static int annexed_name(const Symbol *s) {
     return 0;
 }
 
+/* ---- الملفات المستعملة (التصميم ٤-٨) ---- */
+
+/* أيرى الملف الذي فيه from ما عُرّف في ملف defined؟ */
+static bool sees(const Token *from, const Token *defined) {
+    return unit_sees(from->span.file->unit, defined->span.file->unit);
+}
+
+static bool any_unit; /* البحث في كل الملفات، لمنع تعريفين باسم واحد */
+
+/* اسم الملف كما يُكتب في جملة الاستعمال: بلا مجلده إن كان في مجلد الملف الذي يستعمله. */
+static const char *path_from(const Source *user, const Source *used) {
+    const char *a = strrchr(user->path, '/'), *b = strrchr(used->path, '/');
+    size_t da = a ? (size_t)(a - user->path) + 1 : 0, db = b ? (size_t)(b - used->path) + 1 : 0;
+    return da == db && !strncmp(user->path, used->path, da) ? used->path + db : used->path;
+}
+
+/* استُدعي تعريف في ملف لم يستعمله هذا الملف: يُقال أين هو، وما الجملة التي تضيفه. */
+static _Noreturn void unseen(const Token *at, const Definition *d) {
+    const char *path = path_from(at->span.file, d->start->span.file);
+    fail(at->span, MUHAL, "«%s» معرَّف في «%s»، ولم يستعمله هذا الملف. اكتبْ في أوله: يستعملُ هذا الملفُّ «%s».",
+         symbol_text(d->head), path, path);
+}
+
 /* صفة معرَّفة: «زوجيًّا» و«زوجيةً» و«فرديٍّ». */
 static Definition *adjective_at(const Token *t, bool *negated, bool *feminine, bool *alif) {
     if (t->kind != T_WORD || t->count < 2) return NULL;
@@ -540,8 +563,11 @@ static Definition *adjective_at(const Token *t, bool *negated, bool *feminine, b
     if (*feminine) n.letters[--n.count - 1].marks &= (uint16_t)~VOWELS;
     for (Definition *d = definitions; d; d = d->next) {
         if (d->kind != D_ADJECTIVE) continue;
-        if (same_name(&n, d->head)) { *negated = false; return d; }
-        if (d->negation && same_name(&n, d->negation)) { *negated = true; return d; }
+        if (same_name(&n, d->head)) *negated = false;
+        else if (d->negation && same_name(&n, d->negation)) *negated = true;
+        else continue;
+        if (!any_unit && !sees(t, d->start)) unseen(t, d);
+        return d;
     }
     return NULL;
 }
@@ -625,7 +651,7 @@ static Record *record_named(const Token *t, bool *alif) {
     *alif = t->letters[t->count - 1].cp == ALIF && t->count > 2;
     Name n = read_name(t, false, *alif);
     for (Record *r = records; r; r = r->next)
-        if (same_name(&n, r->name)) return r;
+        if (same_name(&n, r->name) && sees(t, r->start)) return r;
     return NULL;
 }
 
@@ -671,7 +697,7 @@ static Expr *parse_record(Record *r, Case wanted, bool alif) {
 /* «اسمَ زيدٍ» و«طولُه»: حقل السجل. */
 static Expr *parse_field(Case wanted) {
     for (Record *r = records; r; r = r->next)
-        for (int i = 0; i < r->count; i++) {
+        for (int i = 0; i < r->count && sees(tok, r->start); i++) {
             int found = annexed_name(r->fields[i]);
             if (!found) continue;
             if (found == 1 && (tok[1].kind != T_WORD || is_reserved(&tok[1]))) continue;
@@ -843,6 +869,7 @@ static Expr *parse_call(Case wanted) {
                 if (!same_name(&n, d->words[i])) break;
             }
             if (i < d->word_count || !lam_at(&tok[i])) continue;
+            if (!sees(tok, d->start)) unseen(tok, d);
             for (i = 0; i < d->word_count; i++) check_ending(&tok[i], wanted, DEFINITE, false);
             tok += d->word_count;
             Expr *e = call(d, span);
@@ -860,6 +887,7 @@ static Expr *parse_call(Case wanted) {
         }
         int found = annexed_name(d->head);
         if (!found) continue;
+        if (!sees(tok, d->start)) unseen(tok, d);
         Expr *e = call(d, span);
         if (d->param_count == 2) {
             if (found == THEIR + 1) {
@@ -1534,7 +1562,7 @@ static Symbol *param_symbol(const Token *t, int drop) {
     Name plain = n;
     plain.definite = false;
     for (Record *r = records; r; r = r->next)
-        if (same_name(&plain, r->name)) s->type = r->type;
+        if (same_name(&plain, r->name) && sees(t, r->start)) s->type = r->type;
     return s;
 }
 
@@ -1565,6 +1593,9 @@ static void check_new_definition(const Definition *d, const Token *at) {
             memcpy(n.letters, a->letters, sizeof(Letter) * (size_t)a->count);
             clash &= look_alike(&n, b) && a->definite == b->definite;
         }
+        if (clash && o->start->span.file != at->span.file)
+            fail(at->span, MULBIS, "«%.*s» عُرّف من قبل في «%s»، والاسم الواحد تعريف واحد في البرنامج كله، فغيّر أحدهما",
+                 WORD(at), path_from(at->span.file, o->start->span.file));
         if (clash) fail(at->span, MUHAL, "«%.*s» عُرّف من قبل", WORD(at));
     }
 }
@@ -1586,7 +1617,9 @@ static Definition *parse_head(void) {
         d->params[0] = param_symbol(tok, 0);
         d->param_count = 1;
         tok++;
+        any_unit = true;
         if (adjective_at(tok, &negated, &feminine, &alif)) fail(tok->span, MUHAL, "«%.*s» عُرّفت من قبل", WORD(tok));
+        any_unit = false;
         check_ending(tok, RAF, INDEFINITE, false);
         Name n = read_name(tok, false, false);
         feminine = n.letters[n.count - 1].cp == TA_MARBUTA;
@@ -1836,6 +1869,12 @@ Program *parse(Token *tokens) {
     Program *program = allocate(sizeof *program);
     Definition **tail = &program->definitions;
     for (tok = tokens; tok->kind != T_END;) {
+        if (word_is(tok, 0, "يَسْتَعْمِل")) { /* «يستعملُ هذا الملفُّ «…».»: حلّها load_program */
+            if (!units_loaded) fail(tok->span, MUHAL, "لا يُستعمل ملف آخر في التشغيل من نص، فشغّل البرنامج من ملف");
+            while (tok->kind != T_PERIOD && tok->kind != T_END) tok++;
+            if (tok->kind == T_PERIOD) tok++;
+            continue;
+        }
         if (record_decl_at(tok)) {
             *record_tail = parse_record_decl();
             record_tail = &(*record_tail)->next;
@@ -1867,6 +1906,14 @@ Program *parse(Token *tokens) {
         const Record *r = records;
         while (r && r->start != tok) r = r->next;
         if (r) { tok = (Token *)r->end; continue; }
+        if (word_is(tok, 0, "يَسْتَعْمِل")) {
+            while (tok->kind != T_PERIOD) tok++;
+            tok++;
+            continue;
+        }
+        if (tok->span.file->unit != main_unit)
+            fail(tok->span, MUHAL, "«%s» ملف مستعمَل، فلا أوامر فيه: الاستعمال خبر لا أثر له. "
+                 "انقل هذا الأمر إلى الملف الذي يُشغَّل", strrchr(tok->span.file->path, '/') ? strrchr(tok->span.file->path, '/') + 1 : tok->span.file->path);
         Stmt *s = if_at(tok, 0) ? parse_if_command() : for_at(tok) ? parse_for()
             : while_at(tok) ? parse_while() : parse_commands(0, false);
         *commands = s;

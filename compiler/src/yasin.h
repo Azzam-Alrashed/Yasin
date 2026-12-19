@@ -31,11 +31,13 @@ typedef struct {
     const char *path;
     char *text;
     size_t len;
+    int unit; /* رقم الملف بين ملفات البرنامج */
 } Source;
 
 typedef struct {
     size_t start, end; /* موضع الكلمة في الملف بالبايت */
     int line;
+    const Source *file;
 } Span;
 
 /* أصناف الخطأ في القسم ٧ من وثيقة التصميم. */
@@ -75,6 +77,17 @@ typedef struct {
 
 Token *lex(void);
 
+/* ---- الملفات المستعملة (التصميم ٤-٨) ---- */
+
+/* يقرأ الملف وما يستعمله، ويعيد كلماتها متصلة: المستعمَل أولًا، والملف المشغَّل آخرًا. */
+Token *load_program(const char *path);
+/* يُعدّ للتشغيل من نص، حيث لا ملفات تُستعمل. */
+void load_text(void);
+extern bool units_loaded; /* قرأ load_program الملفات، فجمل الاستعمال قد حُلّت */
+extern int main_unit;
+/* أيرى الملف from تعريفات الملف to؟ */
+bool unit_sees(int from, int to);
+
 /* ---- الكلمات ---- */
 
 typedef enum { RAF, NASB, JARR } Case;
@@ -88,7 +101,7 @@ bool has_prefix(const Token *t, uint32_t cp);
 void check_ending(const Token *t, Case wanted, State state, bool alif);
 void check_jussive(const Token *t);
 /* نص الكلمة كما كتبها المبرمج. */
-#define WORD(t) (int)((t)->span.end - (t)->span.start), source.text + (t)->span.start
+#define WORD(t) (int)((t)->span.end - (t)->span.start), (t)->span.file->text + (t)->span.start
 
 /* يقرأ عددًا مكتوبًا بالكلمات من at، ويعيد عدد الكلمات المقروءة أو صفرًا. */
 int read_number_words(const Token *at, Case wanted, int64_t *value);

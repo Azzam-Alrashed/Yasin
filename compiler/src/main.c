@@ -40,23 +40,6 @@ static const char *command_name(const char *arg) {
     return arg;
 }
 
-static void read_source(const char *path) {
-    size_t n = strlen(path), ext = strlen(".يس");
-    if (n <= ext || strcmp(path + n - ext, ".يس") != 0) fatal("الملف «%s» لا ينتهي بالامتداد .يس", path);
-    FILE *f = fopen(path, "rb");
-    if (!f) fatal("تعذّر فتح «%s»: %s", path, strerror(errno));
-    size_t capacity = 4096, len = 0, got;
-    char *text = malloc(capacity);
-    while (text && (got = fread(text + len, 1, capacity - len, f)) > 0) {
-        len += got;
-        if (len == capacity) text = realloc(text, capacity *= 2);
-    }
-    if (!text) fatal("نفدت الذاكرة");
-    if (ferror(f)) fatal("تعذّرت قراءة «%s»: %s", path, strerror(errno));
-    fclose(f);
-    source = (Source){path, text, len};
-}
-
 static volatile sig_atomic_t child, interrupted;
 
 static void on_signal(int number) {
@@ -171,8 +154,7 @@ int main(int argc, char **argv) {
     bool is_eval = !strcmp(command, "eval");
     if (!is_build && !is_run && !is_c && !is_tree && !is_eval) { fputs(usage, stderr); return 2; }
 
-    read_source(argv[2]);
-    const Program *program = parse(lex());
+    const Program *program = parse(load_program(argv[2]));
     if (is_c || is_tree) {
         if (is_c) generate_c(stdout, program);
         else print_tree(stdout, program);

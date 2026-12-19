@@ -364,7 +364,8 @@ int yasin_run_source(const char *text, size_t len, FILE *out, FILE *err) {
     if (!copy) return 1;
     memcpy(copy, text, len);
     copy[len] = '\0';
-    source = (Source){"", copy, len};
+    source = (Source){"", copy, len, 0};
+    load_text();
     yasin_errors = err;
     yasin_trap = &trap;
     int code = 1;

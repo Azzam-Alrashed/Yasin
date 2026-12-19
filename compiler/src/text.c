@@ -64,32 +64,33 @@ int encode_utf8(uint32_t cp, char out[4]) {
 }
 
 static void report(Span at, const char *label, const char *fmt, va_list args) {
+    const Source *file = at.file ? at.file : &source;
     size_t start = at.start;
-    while (start > 0 && source.text[start - 1] != '\n') start--;
-    if (start == 0 && source.len >= 3 && at.start >= 3 && memcmp(source.text, "\xEF\xBB\xBF", 3) == 0) start = 3;
+    while (start > 0 && file->text[start - 1] != '\n') start--;
+    if (start == 0 && file->len >= 3 && at.start >= 3 && memcmp(file->text, "\xEF\xBB\xBF", 3) == 0) start = 3;
     size_t end = at.start;
-    while (end < source.len && source.text[end] != '\n') end++;
+    while (end < file->len && file->text[end] != '\n') end++;
     int column = 1;
     for (size_t i = start; i < at.start;) {
         uint32_t cp;
-        int n = decode_utf8(source.text + i, source.len - i, &cp);
+        int n = decode_utf8(file->text + i, file->len - i, &cp);
         i += n ? (size_t)n : 1;
         column++;
     }
     FILE *err = ERRORS;
     fflush(stdout);
-    fprintf(err, "%s:%d:%d: %s: ", source.path, at.line, column, label);
+    fprintf(err, "%s:%d:%d: %s: ", file->path, at.line, column, label);
     vfprintf(err, fmt, args);
     fputs("\n    ", err);
     /* لا تُعرض محارف الاتجاه ولا محارف التحكم كما هي، فقد تخدع القارئ. */
     for (size_t i = start; i < end;) {
         uint32_t cp;
-        int n = decode_utf8(source.text + i, source.len - i, &cp);
+        int n = decode_utf8(file->text + i, file->len - i, &cp);
         if (n == 0) { fputc('?', err); i++; continue; }
         if (cp < 0x20 || cp == 0x7F) fputc(' ', err);
         else if ((cp >= 0x80 && cp < 0xA0) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069))
             fprintf(err, "<U+%04X>", (unsigned)cp);
-        else fwrite(source.text + i, 1, (size_t)n, err);
+        else fwrite(file->text + i, 1, (size_t)n, err);
         i += (size_t)n;
     }
     fputc('\n', err);
