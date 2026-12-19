@@ -10,6 +10,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef YASIN_VERSION
+#define YASIN_VERSION "0.1.0"
+#endif
+
 extern char **environ;
 
 static const char usage[] =
@@ -19,6 +23,7 @@ static const char usage[] =
     "  yasin ابنِ  ملف.يس [-o ناتج]  ترجمة إلى ملف تنفيذي\n"
     "  yasin سي    ملف.يس            عرض كود C المولَّد\n"
     "  yasin شجرة  ملف.يس            عرض شجرة الإسناد\n"
+    "  yasin الإصدار                 عرض رقم الإصدار\n"
     "والأسماء الإنجليزية run وeval وbuild وemit-c وtree مقبولة أيضًا.\n";
 
 static char *join(const char *a, const char *b);
@@ -26,7 +31,7 @@ static char *join(const char *a, const char *b);
 /* اسم الأمر بلا تشكيل، فـ«شغّل» و«شغل» سواء. */
 static const char *command_name(const char *arg) {
     static const char *const names[][2] = {
-        {"شغل", "run"}, {"نفذ", "eval"}, {"ابن", "build"}, {"سي", "emit-c"}, {"شجرة", "tree"},
+        {"شغل", "run"}, {"نفذ", "eval"}, {"ابن", "build"}, {"سي", "emit-c"}, {"شجرة", "tree"}, {"الإصدار", "version"},
     };
     char *plain = join(arg, ""), *out = plain;
     for (const char *p = arg; *p;) {
@@ -160,6 +165,10 @@ static char *default_output(const char *path) {
 int main(int argc, char **argv) {
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         fputs(usage, stdout);
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(command_name(argv[1]), "version"))) {
+        puts("ياسين " YASIN_VERSION);
         return 0;
     }
     if (argc < 2) { fputs(usage, stderr); return 2; }

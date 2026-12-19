@@ -23,7 +23,7 @@
 
 ## التجربة
 
-تحتاج إلى `make` ومترجم C مثل `clang`. جُرّبت ياسين على macOS وحده حتى الآن.
+تحتاج إلى `make` ومترجم C مثل `clang`. تعمل ياسين على macOS ولينكس.
 
 ```bash
 git clone https://github.com/Azzam-Alrashed/Yasin.git
@@ -37,6 +37,41 @@ build/yasin شغّل examples/٠١-ترحيب.يس
 ```text
 السلامُ عليكم ورحمةُ اللهِ وبركاتُه
 ```
+
+## التثبيت
+
+ياسين ملف تنفيذي واحد، وبيئة التشغيل مضمّنة فيه. ويحتاج إلى مترجم C (`cc` أو ما في المتغير `CC`) لأمرَي «شغّل» و«ابنِ». أما «نفّذ» فلا يحتاج إليه.
+
+**من إصدار جاهز:** نزّل ملف `tar.gz` المناسب لنظامك من صفحة [الإصدارات](https://github.com/Azzam-Alrashed/Yasin/releases)، ثم:
+
+```bash
+tar -xzf yasin-0.1.0-macos-arm64.tar.gz
+sudo cp yasin-0.1.0-macos-arm64/bin/yasin /usr/local/bin/
+```
+
+**من المصدر:**
+
+```bash
+make
+sudo make install
+```
+
+ويُثبَّت في `/usr/local/bin`. ولتثبيته في مجلدك بلا `sudo`:
+
+```bash
+make install PREFIX=$HOME/.local
+```
+
+ثم تأكد أن `$HOME/.local/bin` في `PATH`، وجرّب:
+
+```bash
+yasin --version
+yasin شغّل examples/٠١-ترحيب.يس
+```
+
+وللحذف: `make uninstall` بالـ `PREFIX` نفسه.
+
+> **English:** Download a release archive and copy `bin/yasin` onto your `PATH`, or run `make && make install PREFIX=…` (default `/usr/local`). The single binary embeds its runtime; `run` and `build` need a C compiler. Check with `yasin --version`.
 
 ## برنامجك الأول
 

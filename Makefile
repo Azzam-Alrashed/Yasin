@@ -32,6 +32,17 @@ NET_SRC := $(wildcard runtime/net/*.c)
 net-test: $(NET_SRC) runtime/net/yasin_net.h | build
 	$(CC) $(CFLAGS) -pthread -o build/net_test $(NET_SRC) && build/net_test
 
+# التثبيت: المترجم ملف واحد، وبيئة التشغيل مضمّنة فيه.
+# ويحتاج عند التشغيل إلى مترجم C (cc أو ما في CC) لأمرَي شغّل وابنِ.
+PREFIX ?= /usr/local
+install: build/yasin
+	mkdir -p $(DESTDIR)$(PREFIX)/bin
+	cp build/yasin $(DESTDIR)$(PREFIX)/bin/yasin
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/yasin
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/yasin
+
 clean:
 	rm -rf build
 
@@ -42,4 +53,4 @@ build/flags: FORCE | build
 FORCE:
 
 .DELETE_ON_ERROR:
-.PHONY: test net-test clean FORCE
+.PHONY: test net-test install uninstall clean FORCE

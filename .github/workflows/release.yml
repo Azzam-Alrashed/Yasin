@@ -1,0 +1,62 @@
+# عند دفع وسم مثل v0.1.0: يبني ياسين على لينكس وماك، ويختبرها،
+# ثم ينشئ إصدارًا في GitHub ويرفق به ملفات tar.gz.
+name: release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+          - os: macos-latest
+            name: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential perl
+      - run: make
+      - run: make test
+      - name: تطابق الوسم ورقم الإصدار
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          build/yasin --version | grep -qx "ياسين $version" \
+            || { echo "الوسم $GITHUB_REF_NAME لا يطابق: $(build/yasin --version)"; exit 1; }
+      - name: الحزمة
+        run: |
+          dir="yasin-${GITHUB_REF_NAME#v}-${{ matrix.name }}"
+          make install PREFIX="$PWD/$dir"
+          cp README.md LICENSE CHANGELOG.md "$dir/"
+          tar -czf "$dir.tar.gz" "$dir"
+          # تجربة الحزمة من مجلد آخر
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$dir/bin/yasin" شغّل "$GITHUB_WORKSPACE/examples/٠١-ترحيب.يس")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: yasin-*.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: نشر الإصدار
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum yasin-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" yasin-*.tar.gz SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "ياسين ${GITHUB_REF_NAME}" \
+            --notes "انظر CHANGELOG.md. See CHANGELOG.md for details."
